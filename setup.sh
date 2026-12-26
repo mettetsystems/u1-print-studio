@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+nvidia-smi
+nvcc --version
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -U pip wheel 'setuptools<81' ninja packaging
+python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+python - <<'PY'
+import torch
+assert torch.cuda.is_available(), 'Check the NVIDIA driver'
+print(torch.cuda.get_device_name(), torch.ones(1, device='cuda'))
+PY
+if [[ ! -d vendor/TripoSR ]]; then
+  git clone https://github.com/VAST-AI-Research/TripoSR.git vendor/TripoSR
+fi
+git -C vendor/TripoSR rev-parse HEAD > .venv/triposr-revision
+export TORCH_CUDA_ARCH_LIST=12.0
+python -m pip install 'numpy<2' 'pybind11' cmake scipy networkx
+python -m pip install --no-build-isolation -r vendor/TripoSR/requirements.txt 'numpy<2' 'transformers<4.50' 'huggingface_hub<1' 'rembg[cpu]' 'mcp>=1.9,<2'
+python -m pip check
+python - <<'PY'
+from huggingface_hub import snapshot_download
+snapshot_download('stabilityai/TripoSR', local_dir='models/TripoSR',
+                  allow_patterns=['config.yaml','model.ckpt'])
+PY
+python pipeline.py --test

@@ -1,0 +1,7 @@
+.venv/
+vendor/
+models/
+__pycache__/
+inputs/*
+outputs/*
+!**/.gitkeep
