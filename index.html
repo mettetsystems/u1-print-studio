@@ -41,6 +41,17 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #pins #removePin{color:#ffc2b7}
 #tools{padding:0 8px}
 #meshInfo{display:block;margin:10px 0;overflow-wrap:anywhere}
+#sheet{margin-top:22px}
+#sheet h2{margin-top:0}
+#sheetGrid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+#bed{width:100%;border-radius:14px;background:#113632}
+#sheet .pair{flex-wrap:wrap}
+#sheet .pair>*{min-width:88px}
+#sheet button,#sheet input,#sheet select{padding:10px}
+#parts{max-height:340px;overflow:auto}
+#parts>div{padding:10px 0;border-bottom:1px solid #d2dbd6;overflow-wrap:anywhere}
+#sheet .remove{width:auto;background:none;color:#85402d;padding:4px 8px;margin:0 0 0 auto}
+@media(max-width:740px){#sheetGrid{grid-template-columns:1fr}}
 </style>
 <header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
 <main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
@@ -82,6 +93,24 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <img hidden id="preview" alt="Generated reference">
 <div id="links"></div><p id="tips">Use a clear silhouette and connected features. Check scale, supports and thin walls in Snapmaker Orca before printing.</p>
 <details hidden id="details"><summary>Inspect mesh report</summary><pre id="report"></pre></details></article></section>
+<form id="sheet">
+<div id="sheetGrid"><div>
+<h2>Parts sheet</h2>
+<p>Pack separate STLs on a 270 × 270 mm U1 plate. Add files in batches or repeat a part.</p>
+<label>Part files<input id="partFiles" type="file" multiple accept=".stl"></label>
+<div class="pair"><label>Gap (mm)<input type="number" id="gap" min="0" max="60" step="0.1" required value="5"></label>
+<label>Edge (mm)<input type="number" id="margin" min="0" max="100" step="0.1" required value="8"></label></div>
+<div id="parts"></div>
+<button id="pack">Arrange plates</button>
+<p role="status" id="sheetStatus">Keep Z preserves your print orientation. Flat chooses the lowest height with a flat contact face.</p>
+</div><div>
+<canvas id="bed" width="800" height="800" aria-label="Top view of arranged parts"></canvas>
+<div id="plateActions" hidden>
+<label>Print plate<select id="plate"></select></label>
+<div class="pair"><button id="inspectPlate" type="button">View in 3D</button><button id="savePlate" type="button">Save plate STL</button></div>
+</div>
+<small>Check part contact, supports, brim and purge tower space in Orca. Parts remain separate shells.</small>
+</div></div></form>
 <form id="compare" style="margin-top:20px">
 <h2>Compare support layouts</h2>
 <p>Enter total grams from Orca, including scaffolding, interfaces, brim and purge. Only approve layouts that pass layer preview, fit and load checks. Entries last until you reload.</p>
@@ -90,6 +119,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <p id="winner" role="status"></p>
 </form></main>
 <script src="/viewer.js"></script>
+<script src="/sheet.js"></script>
 <script>
 const el=id=>document.getElementById(id)
 let mode='text'

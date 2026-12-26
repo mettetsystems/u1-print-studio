@@ -109,3 +109,11 @@ For articulated figures, inspect each joint half separately. The viewer displays
 Choose **+ Joint pin** and click or tap the visible STL surface. Dragging still orbits the camera. Choose ball and socket, hinge, pivot or fixed snap. For hinge and pivot select a model axis and rotation. Clockwise and counterclockwise are viewed from the positive axis toward the pin. The gold arc shows direction. Rotate the view if the arc is edge-on.
 
 Select a numbered marker or use the list to move, reclassify or delete it. Markers remain visible through the mesh. Export JSON before starting another job, changing files or refreshing. The plan records model-space surface coordinates in millimeters and applicable axis and direction. Pins are design notes only. A surface point is distinct from an internal joint center. The connector generator needs a separate solid-stock check and does not consume these files or create directional hinges.
+
+## Arrange a parts sheet
+
+Add one STL per part in **Parts sheet**, set copies and select the up axis for each design. Keep Z preserves the supplied vertical orientation. Flat tries the six axis-aligned poses and picks the shortest fitting pose with a planar contact, breaking ties by contact area. Review the chosen orientation in 3D. Use a fixed axis for repeatability if layer strength or appearance matters.
+
+Choose gap and edge margin (defaults 5 mm and 8 mm), then Arrange plates. Numbered boxes correspond to file numbers. The planner uses the [U1 nominal build volume](https://www.snapmaker.com/en/snapmaker-u1/specs) and rectangular footprints, trying multiple orderings and quarter turns. It favors fewer plates, then more parts on the first. This heuristic does not guarantee optimal nesting. Limits are 300 instances per layout and 2.6 million triangles per exported plate.
+
+Save each plate separately. Each STL holds unconnected shells with spacing preserved, without a frame or connecting sprues. Open as one assembly in Snapmaker Orca, avoid auto-arranging, and verify actual available area, first layers, supports, brims, purge space and nozzle clearance. Print by layer. Check any in-plane rotations against surface finish requirements. A full plate can amplify first-layer failures, so validate critical fits before printing batches. Run node sheet.test.js for packing and STL checks.
