@@ -2,6 +2,8 @@
 
 Local Linux desktop workflow for an RTX 5090. Extract the entire ZIP, including .agents. Run from the project directory. The optional OpenAI example is the only paid path. No printer control.
 
+Both modes listen on loopback port 47831 by default. To change it, run `export U1_PORT=47832` before starting the server and in any terminal running the API client.
+
 ## CPU-only CAD and image-to-code
 
 Use this path on a Linux laptop without CUDA. It requires Python 3.11 with venv and internet for packages. It skips AI weights. The browser viewer uses WebGL 2, typically available with integrated graphics. Run from the repo root.
@@ -12,7 +14,9 @@ bash register-mcp.sh cad
 bash desktop.sh cad
 ```
 
-Open http://127.0.0.1:8765 for STL review, joint pins and parts sheets. Use Codex for authoring. Start a fresh Codex session here and try “Use $u1-design to make a spacer 24 mm across, 4 mm high with a 6 mm bore. Files only.” Open the returned STL with Open local STL. For image-to-code, attach a drawing or photo to a vision-capable Codex session and supply dimensions. Hosted processing sends the attachment to the provider. There is no bundled offline vision model for photo-to-code. The separate GPU studio reconstructs meshes.
+To test the local MCP connection without registering it globally, run `.cad/bin/python check_cad_mcp.py`. It creates example STEP and STL files under outputs/ and validates mesh volumes and dimensions.
+
+Open http://127.0.0.1:47831 for STL review, joint pins and parts sheets. Use Codex for authoring. Start a fresh Codex session here and try “Use $u1-design to make a spacer 24 mm across, 4 mm high with a 6 mm bore. Files only.” Open the returned STL with Open local STL. For image-to-code, attach a drawing or photo to a vision-capable Codex session and supply dimensions. Hosted processing sends the attachment to the provider. There is no bundled offline vision model for photo-to-code. The separate GPU studio reconstructs meshes.
 
 The full desktop setup also installs CadQuery in .cad to isolate its dependencies. The u1-cad MCP offers make_spacer and make_hinge. Both save STEP, STL and design.json under outputs/. The hinge is an unretained loose-pin prototype with no fasteners or motion stops. Setup tests STEP round trips and static interference. Check print tolerances, retention and full travel separately. For other designs the skill can write [CadQuery](https://cadquery.readthedocs.io/en/stable/quickstart.html) Python source and run it using .cad/bin/python.
 
@@ -38,7 +42,7 @@ bash desktop.sh setup
 bash desktop.sh studio
 ```
 
-Open http://127.0.0.1:8765 in the same desktop session. The launcher selects the RTX 5090 by UUID unless CUDA_VISIBLE_DEVICES is already set. The second GPU is left idle. For images only, bash setup.sh skips the text environment. For a missing text environment run bash setup-text.sh. Avoid concurrent CLI and studio inference.
+Open http://127.0.0.1:47831 in the same desktop session. The launcher selects the RTX 5090 by UUID unless CUDA_VISIBLE_DEVICES is already set. The second GPU is left idle. For images only, bash setup.sh skips the text environment. For a missing text environment run bash setup-text.sh. Avoid concurrent CLI and studio inference.
 
 * Text to 3D runs [FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) in a separate process, then TripoSR. Flux weights download on first use. If prompted, accept the model terms at Hugging Face and authenticate locally with .text/bin/huggingface-cli login. Image mode works independently.
 * 2D reference saves a PNG for inspection. To reuse it download it and select it under Image to 3D. Single-view inference approximates hidden details.
@@ -47,12 +51,12 @@ Open http://127.0.0.1:8765 in the same desktop session. The launcher selects the
 
 ## Local API and optional OpenAI client
 
-GET http://127.0.0.1:8765/openapi.json provides the OpenAPI 3.1 schema. Keep loopback private. The same-user UI embeds the session token. This does not protect against other users on the same machine. Do not expose or tunnel the server. In a second terminal enter the token printed by the studio.
+GET http://127.0.0.1:47831/openapi.json provides the OpenAPI 3.1 schema. Keep loopback private. The same-user UI embeds the session token. This does not protect against other users on the same machine. Do not expose or tunnel the server. In a second terminal enter the token printed by the studio.
 
 ```bash
 read -rs U1_TOKEN
 export U1_TOKEN
-base=http://127.0.0.1:8765
+base=http://127.0.0.1:${U1_PORT:-47831}
 curl -H "Authorization: Bearer $U1_TOKEN" -F image=@object.png "$base/upload"
 # Use the returned filename for image mode. Text example below.
 curl -H "Authorization: Bearer $U1_TOKEN" -H 'Content-Type: application/json' -d '{"mode":"text","prompt":"round owl figurine","longest_mm":80}' "$base/jobs"

@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from urllib.request import Request, urlopen
-from studio import Job
+from studio import BASE_URL, Job
 
 
 def post(url, key, body):
@@ -27,4 +27,4 @@ if __name__ == '__main__':
         'tools':[dict(type='function',name='createJob',strict=True,parameters=schema)]})
     call, = [item for item in response['output'] if item['type']=='function_call' and item['name']=='createJob']
     spec = Job.model_validate_json(call['arguments'])
-    print(post('http://127.0.0.1:8765/jobs', os.environ['U1_TOKEN'], spec.model_dump()))
+    print(post(BASE_URL + '/jobs', os.environ['U1_TOKEN'], spec.model_dump()))

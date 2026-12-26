@@ -73,3 +73,10 @@ class Tests(unittest.TestCase):
             cad_tools.make_spacer(10,12,5)
         with self.assertRaises(ValueError):
             cad_tools.make_hinge(2,5,2,.3,15)
+
+    def test_api_address(self):
+        import studio
+        for mode in (False, True):
+            with patch('studio.CAD_ONLY', mode):
+                schema = json.loads(asyncio.run(request('/openapi.json'))[1])
+                self.assertEqual(schema['servers'][0]['url'], studio.BASE_URL)

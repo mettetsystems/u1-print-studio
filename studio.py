@@ -14,6 +14,10 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 from pipeline import ROOT, generate, source
 
+PORT = int(os.getenv('U1_PORT', '47831'))
+if not 1 <= PORT <= 65535:
+    raise ValueError('U1_PORT must be between 1 and 65535')
+BASE_URL = f'http://127.0.0.1:{PORT}'
 CAD_ONLY = os.getenv("U1_CAD_ONLY") == "1"
 TOKEN = secrets.token_urlsafe()
 pool = ThreadPoolExecutor(max_workers=1)
@@ -137,10 +141,10 @@ def operation(name, status='200', body=None, args=()):
 
 async def schema(request):
     if CAD_ONLY:
-        return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 CAD viewer','version':'1.0'},'paths':{}})
+        return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 CAD viewer','version':'1.0'},'servers':[{'url':BASE_URL}],'paths':{}})
     upload = {'type':'object','required':['image'],'properties':{'image':{'type':'string','format':'binary'}}}
     return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 Studio','version':'1.0'},
-        'servers':[{'url':'http://127.0.0.1:8765'}],
+        'servers':[{'url':BASE_URL}],
         'components':{'securitySchemes':{'local':{'type':'http','scheme':'bearer'}}},
         'paths':{
         '/upload':{'post':operation('uploadImage','200',{'multipart/form-data':{'schema':upload}})},
@@ -156,4 +160,4 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'
 if __name__ == '__main__':
     import uvicorn
     print('Local session token', TOKEN, flush=True)
-    uvicorn.run(app, host='127.0.0.1', port=8765)
+    uvicorn.run(app, host='127.0.0.1', port=PORT)
