@@ -4,17 +4,20 @@ Local Linux desktop workflow for an RTX 5090. Extract the entire ZIP, including 
 
 Both modes listen on loopback port 47831 by default. To change it, run `export U1_PORT=47832` before starting the server and in any terminal running the API client.
 
+## Make commands
+
+Run `make` from the repository root to list commands. Use GNU Make and Node.js for the local test suite. On an installed laptop run `make run`. Use `make run U1_PORT=47832` to override the port for one launch. Run `make test` to check the viewer, planner and CAD exports.
+
 ## CPU-only CAD and image-to-code
 
 Use this path on a Linux laptop without CUDA. It requires Python 3.11 with venv and internet for packages. It skips AI weights. The browser viewer uses WebGL 2, typically available with integrated graphics. Run from the repo root.
 
 ```bash
-bash desktop.sh setup-cad
-bash register-mcp.sh cad
-bash desktop.sh cad
+make setup
+make run
 ```
 
-To test the local MCP connection without registering it globally, run `.cad/bin/python check_cad_mcp.py`. It creates example STEP and STL files under outputs/ and validates mesh volumes and dimensions.
+Optional registration with Codex uses `make register-cad`. To test the local MCP connection without registering it globally, run `make test-mcp`. It creates example STEP and STL files under outputs/ and validates mesh volumes and dimensions.
 
 Open http://127.0.0.1:47831 for STL review, joint pins and parts sheets. Use Codex for authoring. Start a fresh Codex session here and try “Use $u1-design to make a spacer 24 mm across, 4 mm high with a 6 mm bore. Files only.” Open the returned STL with Open local STL. For image-to-code, attach a drawing or photo to a vision-capable Codex session and supply dimensions. Hosted processing sends the attachment to the provider. There is no bundled offline vision model for photo-to-code. The separate GPU studio reconstructs meshes.
 
@@ -22,13 +25,13 @@ The full desktop setup also installs CadQuery in .cad to isolate its dependencie
 
 ## Optional application connectors
 
-The project skill chooses from tools available to Codex. The browser and standalone OpenAI job adapter do not orchestrate MCP. Registration changes your Codex configuration. Check codex mcp list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.
+The project skill chooses from tools available to Codex. The browser and standalone OpenAI job adapter do not orchestrate MCP. Registration changes your Codex configuration. Check make mcp-list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.
 
 | Application | Setup before registration | Registration |
 |---|---|---|
-| [FreeCAD MCP](https://github.com/neka-nat/freecad-mcp) | Install uv and FreeCAD, copy addon/FreeCADMCP into the FreeCAD add-on directory, restart and start RPC in the MCP workbench | bash register-mcp.sh freecad |
-| [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) | Install uv and Blender, run uvx mcp-for-blender install-addon and enable the connection in Blender | bash register-mcp.sh blender |
-| [OrcaSlicer MCP](https://github.com/dmikushin/orca-slicer-mcp) | Review [.agents/skills/u1-design/orca.md](.agents/skills/u1-design/orca.md) and install separately if compatible | bash register-mcp.sh orca /absolute/path/to/orca-slicer-mcp |
+| [FreeCAD MCP](https://github.com/neka-nat/freecad-mcp) | Install uv and FreeCAD, copy addon/FreeCADMCP into the FreeCAD add-on directory, restart and start RPC in the MCP workbench | make register-freecad |
+| [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) | Install uv and Blender, run uvx mcp-for-blender install-addon and enable the connection in Blender | make register-blender |
+| [OrcaSlicer MCP](https://github.com/dmikushin/orca-slicer-mcp) | Review [.agents/skills/u1-design/orca.md](.agents/skills/u1-design/orca.md) and install separately if compatible | make register-orca ORCA_BIN=/absolute/path/to/orca-slicer-mcp |
 
 Restart Codex after registration. Keep the relevant application and its add-on active for native editing. You may override the skill, for example “Use FreeCAD for this assembly” or “CadQuery only, no slicer.”
 
@@ -37,12 +40,12 @@ Restart Codex after registration. Keep the relevant application and its add-on a
 Install Python 3.11 with venv and development headers, Git, a C++ build toolchain and CUDA toolkit 12.8. Check nvcc --version and nvidia-smi. Allow substantial disk and system RAM for diffusion offload. Review upstream packages before installing. Desktop setup uses third-party builds that have not been verified on this GPU.
 
 ```bash
-bash desktop.sh setup
-.venv/bin/python -m unittest test_local
-bash desktop.sh studio
+make setup-gpu
+make test-gpu
+make run-gpu
 ```
 
-Open http://127.0.0.1:47831 in the same desktop session. The launcher selects the RTX 5090 by UUID unless CUDA_VISIBLE_DEVICES is already set. The second GPU is left idle. For images only, bash setup.sh skips the text environment. For a missing text environment run bash setup-text.sh. Avoid concurrent CLI and studio inference.
+Open http://127.0.0.1:47831 in the same desktop session. The launcher selects the RTX 5090 by UUID unless CUDA_VISIBLE_DEVICES is already set. The second GPU is left idle. For images only, make setup-image skips the text environment. For a missing text environment run make setup-text. Avoid concurrent CLI and studio inference.
 
 * Text to 3D runs [FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) in a separate process, then TripoSR. Flux weights download on first use. If prompted, accept the model terms at Hugging Face and authenticate locally with .text/bin/huggingface-cli login. Image mode works independently.
 * 2D reference saves a PNG for inspection. To reuse it download it and select it under Image to 3D. Single-view inference approximates hidden details.
@@ -104,7 +107,7 @@ Assumes Linux x86-64, current NVIDIA driver supporting CUDA 12.8, CUDA toolkit 1
 ```bash
 nvidia-smi
 nvcc --version
-bash desktop.sh setup
+make setup-gpu
 cp /path/to/your/photo.jpg inputs/object.jpg
 .venv/bin/python pipeline.py object.jpg --mm 100 --resolution 256
 ```
@@ -116,8 +119,8 @@ Use a sharp three-quarter view with the whole subject visible against a plain co
 With Codex CLI on the desktop, run from the repo root after setup, then start a fresh Codex session.
 
 ```bash
-codex mcp add U1-Print-Studio -- "$PWD/desktop.sh" mcp
-codex mcp list
+make register-gpu
+make mcp-list
 ```
 
 Example request — “Use U1-Print-Studio to generate object.jpg at 100 mm along its longest axis. Report mesh warnings and give me the STL path.” The tool accepts only a filename in inputs/. If a long job times out, use the CLI command above.
@@ -126,13 +129,13 @@ Example request — “Use U1-Print-Studio to generate object.jpg at 100 mm alon
 
 Open outputs/<job>/preview.stl in Snapmaker Orca with your U1 profile. STL is unitless, so import in millimeters. Check report.json for dimensions, multiple components, open edges and inconsistent winding. Inspect even a closed mesh for thin walls, self-intersections, floating parts and invented details. Orient it, slice and review layers before printing. STL carries no color. The original mesh is in 0/mesh.obj. Check run.log if inference fails.
 
-Run `.venv/bin/python pipeline.py --test` to check STL export without running inference. GPU setup and inference still need validation on the desktop. Inputs, generated files, dependencies and weights are excluded from Git.
+Run `make test-gpu` to check STL export without running inference. GPU setup and inference still need validation on the desktop. Inputs, generated files, dependencies and weights are excluded from Git.
 
 ## Inspect a model
 
 The built-in WebGL 2 viewer opens generated STLs automatically. Choose **Open local STL** to inspect a binary or ASCII STL up to 128 MiB without uploading it. Drag or use arrow keys to rotate, scroll or press +/− to zoom, and use Top, Reset, Edges or Full screen to inspect details. Dimensions are X × Y × Z assuming millimeters. Viewing leaves the file unchanged. A local preview replaces only the view. The generated download still points to the original job.
 
-For articulated figures, inspect each joint half separately. The viewer displays one mesh at a time and does not simulate fit or motion. Run node viewer.test.js for parser checks.
+For articulated figures, inspect each joint half separately. The viewer displays one mesh at a time and does not simulate fit or motion. Run make test-ui for parser checks.
 
 ## Mark joint locations
 
@@ -146,4 +149,4 @@ Add one STL per part in **Parts sheet**, set copies and select the up axis for e
 
 Choose gap and edge margin (defaults 5 mm and 8 mm), then Arrange plates. Numbered boxes correspond to file numbers. The planner uses the [U1 nominal build volume](https://www.snapmaker.com/en/snapmaker-u1/specs) and rectangular footprints, trying multiple orderings and quarter turns. It favors fewer plates, then more parts on the first. This heuristic does not guarantee optimal nesting. Limits are 300 instances per layout and 2.6 million triangles per exported plate.
 
-Save each plate separately. Each STL holds unconnected shells with spacing preserved, without a frame or connecting sprues. Open as one assembly in Snapmaker Orca, avoid auto-arranging, and verify actual available area, first layers, supports, brims, purge space and nozzle clearance. Print by layer. Check any in-plane rotations against surface finish requirements. A full plate can amplify first-layer failures, so validate critical fits before printing batches. Run node sheet.test.js for packing and STL checks.
+Save each plate separately. Each STL holds unconnected shells with spacing preserved, without a frame or connecting sprues. Open as one assembly in Snapmaker Orca, avoid auto-arranging, and verify actual available area, first layers, supports, brims, purge space and nozzle clearance. Print by layer. Check any in-plane rotations against surface finish requirements. A full plate can amplify first-layer failures, so validate critical fits before printing batches. Run make test-ui for packing and STL checks.

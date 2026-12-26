@@ -56,7 +56,7 @@ def run(key, spec):
         if spec.mode != 'image':
             python = ROOT / '.text/bin/python'
             if not python.exists():
-                raise ValueError('Run bash setup-text.sh first')
+                raise ValueError('Run make setup-text first')
             prompt = ('Single isolated 3D printable sculpture of ' + spec.prompt +
                       '. Full object in frame, three-quarter view, matte surface, thick joined '
                       'features, clear silhouette, plain white background, diffuse lighting, '

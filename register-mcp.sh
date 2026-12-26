@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 case "${1:-}" in
   cad)
-    test -x .cad/bin/python || { echo 'Run bash setup-cad.sh first' >&2; exit 1; }
+    test -x .cad/bin/python || { echo 'Run make setup first' >&2; exit 1; }
     exec codex mcp add u1-cad -- "$PWD/.cad/bin/python" "$PWD/cad_tools.py" ;;
   freecad|blender)
     command -v uvx >/dev/null || { echo 'Install uv first' >&2; exit 1; }
