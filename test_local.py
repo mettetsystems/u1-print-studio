@@ -63,3 +63,13 @@ class Tests(unittest.TestCase):
             p.write_bytes(b'GCDE\x00')
             with self.assertRaises(ValueError):
                 inspect_file(p)
+
+    def test_cad_mode(self):
+        import cad_tools
+        with patch('studio.CAD_ONLY', True):
+            self.assertIn(b'Review CAD parts', asyncio.run(request('/'))[1])
+            self.assertEqual(asyncio.run(request('/jobs',{}))[0],503)
+        with self.assertRaises(ValueError):
+            cad_tools.make_spacer(10,12,5)
+        with self.assertRaises(ValueError):
+            cad_tools.make_hinge(2,5,2,.3,15)

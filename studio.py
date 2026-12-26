@@ -1,5 +1,6 @@
 """Loopback-only job service. One GPU job at a time."""
 import json
+import os
 import secrets
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +14,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 from pipeline import ROOT, generate, source
 
+CAD_ONLY = os.getenv("U1_CAD_ONLY") == "1"
 TOKEN = secrets.token_urlsafe()
 pool = ThreadPoolExecutor(max_workers=1)
 jobs = {}
@@ -75,11 +77,18 @@ async def viewer_script(request):
 
 
 async def home(request):
-    return HTMLResponse((ROOT/'index.html').read_text().replace('TOKEN_VALUE', TOKEN),
+    html = (ROOT/'index.html').read_text().replace('TOKEN_VALUE', TOKEN)
+    if CAD_ONLY:
+        html = html.replace('<form id="form">','<form id="form" hidden>').replace(
+            '<section>', '<section style="grid-template-columns:1fr">').replace(
+            'Design a printable object','Review CAD parts').replace('Ready to create','Open a CAD export')
+    return HTMLResponse(html,
                         headers={'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY'})
 
 
 async def submit(request):
+    if CAD_ONLY:
+        return JSONResponse({'error':'GPU generation is disabled in CAD mode'},503)
     if not secrets.compare_digest(request.headers.get('authorization','').encode(), ('Bearer '+TOKEN).encode()):
         return JSONResponse({'error':'Invalid local token'}, 401)
     try:
@@ -127,6 +136,8 @@ def operation(name, status='200', body=None, args=()):
 
 
 async def schema(request):
+    if CAD_ONLY:
+        return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 CAD viewer','version':'1.0'},'paths':{}})
     upload = {'type':'object','required':['image'],'properties':{'image':{'type':'string','format':'binary'}}}
     return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 Studio','version':'1.0'},
         'servers':[{'url':'http://127.0.0.1:8765'}],

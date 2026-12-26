@@ -2,7 +2,33 @@
 
 Local Linux desktop workflow for an RTX 5090. Extract the entire ZIP, including .agents. Run from the project directory. The optional OpenAI example is the only paid path. No printer control.
 
-## Start here
+## CPU-only CAD and image-to-code
+
+Use this path on a Linux laptop without CUDA. It requires Python 3.11 with venv and internet for packages. It skips AI weights. The browser viewer uses WebGL 2, typically available with integrated graphics. Run from the repo root.
+
+```bash
+bash desktop.sh setup-cad
+bash register-mcp.sh cad
+bash desktop.sh cad
+```
+
+Open http://127.0.0.1:8765 for STL review, joint pins and parts sheets. Use Codex for authoring. Start a fresh Codex session here and try “Use $u1-design to make a spacer 24 mm across, 4 mm high with a 6 mm bore. Files only.” Open the returned STL with Open local STL. For image-to-code, attach a drawing or photo to a vision-capable Codex session and supply dimensions. Hosted processing sends the attachment to the provider. There is no bundled offline vision model for photo-to-code. The separate GPU studio reconstructs meshes.
+
+The full desktop setup also installs CadQuery in .cad to isolate its dependencies. The u1-cad MCP offers make_spacer and make_hinge. Both save STEP, STL and design.json under outputs/. The hinge is an unretained loose-pin prototype with no fasteners or motion stops. Setup tests STEP round trips and static interference. Check print tolerances, retention and full travel separately. For other designs the skill can write [CadQuery](https://cadquery.readthedocs.io/en/stable/quickstart.html) Python source and run it using .cad/bin/python.
+
+## Optional application connectors
+
+The project skill chooses from tools available to Codex. The browser and standalone OpenAI job adapter do not orchestrate MCP. Registration changes your Codex configuration. Check codex mcp list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.
+
+| Application | Setup before registration | Registration |
+|---|---|---|
+| [FreeCAD MCP](https://github.com/neka-nat/freecad-mcp) | Install uv and FreeCAD, copy addon/FreeCADMCP into the FreeCAD add-on directory, restart and start RPC in the MCP workbench | bash register-mcp.sh freecad |
+| [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) | Install uv and Blender, run uvx mcp-for-blender install-addon and enable the connection in Blender | bash register-mcp.sh blender |
+| [OrcaSlicer MCP](https://github.com/dmikushin/orca-slicer-mcp) | Review [.agents/skills/u1-design/orca.md](.agents/skills/u1-design/orca.md) and install separately if compatible | bash register-mcp.sh orca /absolute/path/to/orca-slicer-mcp |
+
+Restart Codex after registration. Keep the relevant application and its add-on active for native editing. You may override the skill, for example “Use FreeCAD for this assembly” or “CadQuery only, no slicer.”
+
+## Full GPU setup
 
 Install Python 3.11 with venv and development headers, Git, a C++ build toolchain and CUDA toolkit 12.8. Check nvcc --version and nvidia-smi. Allow substantial disk and system RAM for diffusion offload. Review upstream packages before installing. Desktop setup uses third-party builds that have not been verified on this GPU.
 

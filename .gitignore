@@ -6,3 +6,4 @@ inputs/*
 outputs/*
 !**/.gitkeep
 .text/
+.cad/
