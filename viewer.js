@@ -33,7 +33,7 @@ function readSTL(buffer) {
   if (!Number.isFinite(radius) || !radius) throw Error('Invalid STL coordinates')
   const center=lo.map((x,i)=>x+size[i]/2)
   for (let i=0;i<xyz.length;i++) xyz[i]=(xyz[i]-center[i%3])/radius
-  return {xyz,size}
+  return {xyz,size,center,radius}
 }
 
 function renderer(canvas) {
@@ -108,19 +108,174 @@ function renderer(canvas) {
   }
 }
 
+// Match the vertex shader's orthographic view, with smaller depth closer to the eye.
+function camera(yaw,pitch) {
+  const c=Math.cos(yaw),s=Math.sin(yaw),u=Math.cos(pitch),v=Math.sin(pitch)
+  return [[c,-s,0],[v*s,v*c,u],[u*s,u*c,-v]]
+}
+
+function hitTest(xyz,view,x,y) {
+  let nearest=Infinity, result=null
+  const q=new Float64Array(9)
+  for(let i=0;i<xyz.length;i+=9){
+    for(let k=0;k<3;k++){
+      const [a,b,c]=view[k]
+      for(let j=0;j<9;j+=3) q[j+k]=xyz[i+j]*a+xyz[i+j+1]*b+xyz[i+j+2]*c
+    }
+    const ax=q[3]-q[0], ay=q[4]-q[1], bx=q[6]-q[0], by=q[7]-q[1]
+    const det=ax*by-ay*bx
+    if(Math.abs(det)<1e-15) continue
+    const dx=x-q[0],dy=y-q[1]
+    const a=(dx*by-dy*bx)/det,b=(dy*ax-dx*ay)/det
+    if(a<0||b<0||a+b>1) continue
+    const z=(1-a-b)*q[2]+a*q[5]+b*q[8]
+    if(z<nearest){
+      nearest=z
+      result=[0,1,2].map(k=>(1-a-b)*xyz[i+k]+a*xyz[i+3+k]+b*xyz[i+6+k])
+    }
+  }
+  return result
+}
+
+function jointEditor(get,render){
+  const canvas=get('model'), overlay=get('markers'), ctx=overlay.getContext('2d')
+  const list=get('pinList'),type=get('pinType'),axis=get('pinAxis'),turn=get('pinTurn')
+  const hint=get('pinHint')
+  let mesh, name, pins=[], selected=-1, mode='', screen=[]
+  const mm=p=>p.point.map((v,k)=>+(v*mesh.radius+mesh.center[k]).toFixed(5))
+  function edit(action=''){
+    mode=action
+    canvas.classList.toggle('placing',!!mode)
+    get('addPin').textContent=mode?'Cancel placement':'+ Joint pin'
+    hint.textContent=mode?'Tap the model surface. Drag to adjust your view.':'Drag to orbit · Scroll to zoom · Tap a numbered pin to edit.'
+    get('pinEditor').hidden=!pins.length
+    get('savePins').disabled=!pins.length
+    list.replaceChildren(...pins.map((p,i)=>new Option('#'+(i+1)+' · '+p.type,i)))
+    list.selectedIndex=selected
+    const p=pins[selected]
+    if(p){
+      type.value=p.type
+      axis.value=p.axis
+      turn.value=p.turn
+      get('hingeSettings').hidden=!['hinge','pivot'].includes(p.type)
+      get('pinCoords').textContent='X / Y / Z   '+mm(p).join('  /  ')+' mm'
+    }
+    render()
+  }
+  function reset(data,filename){
+    mesh=data; name=filename; pins=[]; selected=-1; screen=[]
+    edit()
+  }
+  get('addPin').onclick=()=>edit(mode?'':'add')
+  get('movePin').onclick=()=>edit('move')
+  get('removePin').onclick=()=>{
+    pins.splice(selected,1)
+    selected=Math.min(selected,pins.length-1)
+    edit()
+  }
+  list.onchange=()=>{selected=list.selectedIndex;edit()}
+  type.onchange=axis.onchange=turn.onchange=()=>{
+    Object.assign(pins[selected],{type:type.value,axis:axis.value,turn:turn.value})
+    edit()
+  }
+  get('savePins').onclick=()=>{
+    const joints=pins.map((p,i)=>({
+      id:i+1,type:p.type,surface_mm:mm(p),
+      ...(['hinge','pivot'].includes(p.type)?{positive_axis:p.axis,rotation_from_positive_end:p.turn}:{})
+    }))
+    const blob=new Blob([JSON.stringify({version:1,model:name,joints},null,2)],{type:'application/json'})
+    const a=document.createElement('a')
+    a.href=URL.createObjectURL(blob)
+    a.download=name.replace(/\.stl$/i,'')+'.joints.json'
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+  }
+  function click(e,view,zoom){
+    if(!mesh) return
+    const rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top
+    if(!mode){
+      const i=screen.findIndex(([a,b])=>Math.hypot(x-a,y-b)<15)
+      if(i>=0){selected=i;edit()}
+      return
+    }
+    const scale=Math.min(rect.width,rect.height)*zoom/2
+    const point=hitTest(mesh.xyz,view,(x-rect.width/2)/scale,(rect.height/2-y)/scale)
+    if(!point){hint.textContent='Missed the mesh. Tap directly on a surface.';return}
+    if(mode==='move') pins[selected].point=point
+    else selected=pins.push({point,type:'ball',axis:'X',turn:'both'})-1
+    edit()
+  }
+  function draw(view,zoom){
+    const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(devicePixelRatio,2)
+    if(overlay.width!==canvas.width || overlay.height!==canvas.height){
+      overlay.width=canvas.width;overlay.height=canvas.height
+    }
+    ctx.setTransform(d,0,0,d,0,0)
+    ctx.clearRect(0,0,w,h)
+    const scale=Math.min(w,h)*zoom/2
+    function project(point){
+      const dot=row=>row.reduce((sum,v,i)=>sum+v*point[i],0)
+      return [w/2+scale*dot(view[0]),h/2-scale*dot(view[1])]
+    }
+    screen=pins.map(p=>project(p.point))
+    const p=pins[selected]
+    if(p && ['hinge','pivot'].includes(p.type)){
+      const k='XYZ'.indexOf(p.axis)
+      const end=p.point.slice()
+      end[k]+=.36/zoom
+      ctx.strokeStyle=ctx.fillStyle='#ffbc4a'
+      ctx.lineWidth=3
+      ctx.beginPath();ctx.moveTo(...screen[selected]);ctx.lineTo(...project(end));ctx.stroke()
+      const [x,y]=project(end)
+      ctx.font='bold 15px system-ui'
+      ctx.textAlign='left'
+      ctx.fillText('+'+p.axis,x+12,y-12)
+      function ring(t){
+        const pt=p.point.slice()
+        pt[(k+1)%3]+=.25*Math.cos(t)/zoom
+        pt[(k+2)%3]+=.25*Math.sin(t)/zoom
+        return project(pt)
+      }
+      ctx.beginPath()
+      for(let i=0;i<=60;i++)ctx.lineTo(...ring(-2.4+i*.08))
+      ctx.stroke()
+      for(const sign of [-1,1]){
+        if(p.turn!=='both' && (p.turn==='cw')!==(sign===-1))continue
+        const [a,b]=ring(sign*2.4),[u,v]=ring(sign*2.25)
+        ctx.save();ctx.translate(a,b);ctx.rotate(Math.atan2(b-v,a-u))
+        ctx.beginPath();ctx.moveTo(4,0);ctx.lineTo(-8,6);ctx.lineTo(-8,-6);ctx.fill();ctx.restore()
+      }
+    }
+    screen.forEach(([x,y],i)=>{
+      ctx.fillStyle=i===selected?'#cef577':'#fff'
+      ctx.strokeStyle='#102d2c';ctx.lineWidth=2
+      ctx.beginPath();ctx.arc(x,y,11,0,Math.PI*2);ctx.fill();ctx.stroke()
+      ctx.fillStyle='#102d2c';ctx.font='bold 12px system-ui';ctx.textAlign='center'
+      ctx.fillText(i+1,x,y+4)
+    })
+  }
+  return {draw,click,reset}
+}
+
 function initViewer(){
   const get=id=>document.getElementById(id)
   const canvas=get('model'), box=get('viewport'), info=get('meshInfo'), file=get('stlFile')
   let gpu, yaw,pitch,zoom,drag,serial=0,frame=0
+  const editor=jointEditor(get,render)
+  let start
   function render(){
     if (!frame) frame=requestAnimationFrame(()=>{
       frame=0
-      if (!box.hidden) gpu.draw(yaw,pitch,zoom,get('edges').ariaPressed==='true')
+      if (!box.hidden) {
+        gpu.draw(yaw,pitch,zoom,get('edges').ariaPressed==='true')
+        editor.draw(camera(yaw,pitch),zoom)
+      }
     })
   }
   function reset(){ yaw=-.55; pitch=.46; zoom=.94; render() }
   function magnify(f){ zoom=Math.max(.1,Math.min(30,zoom*f)); render() }
   function clear(){
+    editor.reset()
     serial++
     box.hidden=true
     info.textContent='View a file here without uploading it.'
@@ -139,9 +294,11 @@ function initViewer(){
       if(blob.size>128*1024*1024) throw Error('Preview limit is 128 MiB. Open this file in Orca.')
       const buffer=await blob.arrayBuffer()
       if(serial!==current) return
-      const {xyz,size}=readSTL(buffer)
+      const mesh=readSTL(buffer)
+      const {xyz,size}=mesh
       gpu ??= renderer(canvas)
       gpu.upload(xyz)
+      editor.reset(mesh,blob.name||'preview.stl')
       info.textContent=(blob.name||'Generated STL')+' · '+size.map(x=>+x.toFixed(2)).join(' × ')+' mm · '+(xyz.length/9).toLocaleString()+' triangles'
       box.hidden=false
       reset()
@@ -159,10 +316,17 @@ function initViewer(){
   get('expand').hidden=!document.fullscreenEnabled
   get('expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():box.requestFullscreen()
   document.onfullscreenchange=()=>get('expand').textContent=document.fullscreenElement?'Exit':'Full screen'
-  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e}
+  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);start=drag=e}
+  canvas.onpointerup=e=>{
+    if(start?.pointerId===e.pointerId && Math.hypot(e.clientX-start.clientX,e.clientY-start.clientY)<5)
+      editor.click(e,camera(yaw,pitch),zoom)
+    start=drag=null
+  }
   canvas.onlostpointercapture=()=>{drag=null}
   canvas.onpointermove=e=>{
     if(drag?.pointerId!==e.pointerId) return
+    if(start && Math.hypot(e.clientX-start.clientX,e.clientY-start.clientY)<5) return
+    start=null
     yaw-=(e.clientX-drag.clientX)*.01
     pitch+=(e.clientY-drag.clientY)*.01
     drag=e
@@ -186,4 +350,4 @@ function initViewer(){
   return {load,clear}
 }
 if(typeof window!=='undefined') window.stlViewer=initViewer()
-else module.exports=readSTL
+else module.exports=Object.assign(readSTL,{camera,hitTest})

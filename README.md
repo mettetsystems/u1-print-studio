@@ -103,3 +103,9 @@ Run `.venv/bin/python pipeline.py --test` to check STL export without running in
 The built-in WebGL 2 viewer opens generated STLs automatically. Choose **Open local STL** to inspect a binary or ASCII STL up to 128 MiB without uploading it. Drag or use arrow keys to rotate, scroll or press +/− to zoom, and use Top, Reset, Edges or Full screen to inspect details. Dimensions are X × Y × Z assuming millimeters. Viewing leaves the file unchanged. A local preview replaces only the view. The generated download still points to the original job.
 
 For articulated figures, inspect each joint half separately. The viewer displays one mesh at a time and does not simulate fit or motion. Run node viewer.test.js for parser checks.
+
+## Mark joint locations
+
+Choose **+ Joint pin** and click or tap the visible STL surface. Dragging still orbits the camera. Choose ball and socket, hinge, pivot or fixed snap. For hinge and pivot select a model axis and rotation. Clockwise and counterclockwise are viewed from the positive axis toward the pin. The gold arc shows direction. Rotate the view if the arc is edge-on.
+
+Select a numbered marker or use the list to move, reclassify or delete it. Markers remain visible through the mesh. Export JSON before starting another job, changing files or refreshing. The plan records model-space surface coordinates in millimeters and applicable axis and direction. Pins are design notes only. A surface point is distinct from an internal joint center. The connector generator needs a separate solid-stock check and does not consume these files or create directional hinges.

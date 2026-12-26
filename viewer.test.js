@@ -9,3 +9,12 @@ assert.deepEqual(readSTL(binary).size,[2,3,0])
 assert.throws(()=>readSTL(binary.slice(0,130)))
 new DataView(binary).setFloat32(96,NaN,true)
 assert.throws(()=>readSTL(binary))
+
+const {camera,hitTest}=readSTL
+const faces=[-1,1].flatMap(z=>[-1,-1,z, 1,-1,z, 0,1,z])
+assert.deepEqual(hitTest(faces,camera(0,Math.PI/2),0,0).map(x=>Math.round(x)+0),[0,0,1])
+assert.equal(hitTest(faces,camera(0,0),0,0),null)
+assert.equal(hitTest(faces,camera(0,.7),3,3),null)
+const pt=[.1,.2,-1],view=camera(.4,-1.3)
+const xy=view.slice(0,2).map(row=>row.reduce((v,n,i)=>v+n*pt[i],0))
+assert.ok(hitTest(faces,view,...xy).every((n,i)=>Math.abs(n-pt[i])<1e-6))

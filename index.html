@@ -26,7 +26,20 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #tools button{background:#25504b;color:white;border:1px solid #427067}
 #tools button[aria-pressed=true]{background:#cef577;color:#123632}
 #viewport:fullscreen #model{height:calc(100vh - 100px)}
-#viewport:fullscreen{padding:12px}
+#viewport:fullscreen{padding:12px;overflow:auto}
+#viewport:fullscreen #model{height:58vh}
+#stage{position:relative}
+#markers{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
+#model.placing{cursor:crosshair}
+#pins{padding:12px;background:#102d2c}
+#pins label{margin:8px 0}
+#pins select,#pins button{padding:8px;font-size:14px}
+#pins small{display:block;margin:8px 0}
+#pins .secondary{background:#244946;color:white;border-color:#44726a}
+#pins .pair{flex-wrap:wrap}
+#pins .pair>*{min-width:110px}
+#pins #removePin{color:#ffc2b7}
+#tools{padding:0 8px}
 #meshInfo{display:block;margin:10px 0;overflow-wrap:anywhere}
 </style>
 <header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
@@ -44,12 +57,27 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <button id="openStl">Open local STL</button>
 <small id="meshInfo">View a file here without uploading it.</small>
 <div id="viewport" hidden>
-<canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to rotate. Scroll or use plus and minus to zoom."></canvas>
+<div id="stage"><canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to rotate. Scroll or use plus and minus to zoom."></canvas><canvas id="markers" aria-hidden="true"></canvas></div>
 <div id="tools">
 <button id="fitView">Reset</button><button id="topView">Top</button>
 <button id="less" aria-label="Zoom out">−</button><button id="more" aria-label="Zoom in">+</button>
 <button id="edges" aria-pressed="false">Edges</button><button id="expand">Full screen</button>
-</div><small>Drag to orbit · Scroll to zoom · STL units shown as mm</small>
+</div>
+<div id="pins">
+<div class="pair"><button id="addPin">+ Joint pin</button><button class="secondary" id="savePins" disabled>Export JSON</button></div>
+<small id="pinHint">Drag to orbit · Scroll to zoom · Select Joint pin to mark a surface.</small>
+<div id="pinEditor" hidden>
+<div class="pair"><label>Selected pin<select id="pinList"></select></label>
+<label>Joint type<select id="pinType"><option value="ball">Ball &amp; socket</option><option value="hinge">Hinge</option><option value="pivot">Pivot</option><option value="snap">Fixed snap</option></select></label></div>
+<div id="hingeSettings" hidden>
+<div class="pair"><label>STL axis<select id="pinAxis"><option>X</option><option>Y</option><option>Z</option></select></label>
+<label>Rotation<select id="pinTurn"><option value="both">Both ways</option><option value="cw">Clockwise</option><option value="ccw">Counterclockwise</option></select></label></div>
+<small>Viewed from the positive end of the axis toward the pin. Gold line points along the positive axis.</small>
+</div>
+<small id="pinCoords"></small>
+<div class="pair"><button class="secondary" id="movePin">Move pin</button><button class="secondary" id="removePin">Remove pin</button></div>
+<small>Surface annotations only. Export before changing models or reloading.</small>
+</div></div>
 </div>
 <img hidden id="preview" alt="Generated reference">
 <div id="links"></div><p id="tips">Use a clear silhouette and connected features. Check scale, supports and thin walls in Snapmaker Orca before printing.</p>
