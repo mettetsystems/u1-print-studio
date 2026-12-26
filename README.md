@@ -86,11 +86,11 @@ Use a sharp three-quarter view with the whole subject visible against a plain co
 With Codex CLI on the desktop, run from the repo root after setup, then start a fresh Codex session.
 
 ```bash
-codex mcp add u1-photo -- "$PWD/desktop.sh" mcp
+codex mcp add U1-Print-Studio -- "$PWD/desktop.sh" mcp
 codex mcp list
 ```
 
-Example request — “Use u1-photo to generate object.jpg at 100 mm along its longest axis. Report mesh warnings and give me the STL path.” The tool accepts only a filename in inputs/. If a long job times out, use the CLI command above.
+Example request — “Use U1-Print-Studio to generate object.jpg at 100 mm along its longest axis. Report mesh warnings and give me the STL path.” The tool accepts only a filename in inputs/. If a long job times out, use the CLI command above.
 
 ## Verify locally
 

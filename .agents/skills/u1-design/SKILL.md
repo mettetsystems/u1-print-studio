@@ -3,7 +3,7 @@ name: u1-design
 description: Prepare printable Snapmaker U1 designs from prompts, reference images or dimensions, split mechanical parts, compare infill and supports, or review and edit text G-code. Use for fabrication and slicer review, excluding printer control.
 ---
 
-Work from the u1-photo project root. Read README.md for desktop setup. Keep output local. Never submit a print. Record units, critical dimensions, intended motion and load direction. Ask for missing mating dimensions before claiming fit.
+Work from the U1-Print-Studio project root. Read README.md for desktop setup. Keep output local. Never submit a print. Record units, critical dimensions, intended motion and load direction. Ask for missing mating dimensions before claiming fit.
 
 ## Prompt on invocation
 Unless the user has already decided for this task, ask once “How should I handle slicing for this design?” Offer “Use installed Orca with the U1 profile”, “Guide me through installing Snapmaker Orca, then use it”, and “Files only, skip slicing”. Continue independent design work while waiting. Default to files only if unanswered. Follow [Orca setup and support review](orca.md) for installation, MCP checks and minimizing scaffolding. Obtain separate approval before installing. Honor files-only by keeping all slicer apps closed.
