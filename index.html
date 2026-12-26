@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>U1 Studio</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f4ef;color:#173330;font:16px system-ui;margin:0}
+main,header{max-width:1080px;margin:auto;padding:24px}
+header{display:flex;align-items:center;gap:12px;border-bottom:1px solid #cad3cb}
+header b{font-size:20px}header a{margin-left:auto}a{color:#116759}
+mark{background:#cef577;padding:7px 10px;border-radius:9px;font-weight:bold}
+h1{font-size:clamp(32px,5vw,52px);letter-spacing:-2px;margin:18px 0 30px}
+section{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+article,form{border:1px solid #d7dfd8;padding:26px;border-radius:20px;background:white;min-width:0}
+article{background:#123632;color:#eef4ed}article a{color:#d1ff80;display:block;margin:16px 0}
+small,p{opacity:.8;line-height:1.6}label{display:block;font-weight:600;font-size:14px;margin:18px 0}
+textarea,input,select,button{display:block;border:1px solid #ccd7d0;background:#fafbf9;font:inherit;border-radius:10px;padding:13px;width:100%;margin-top:7px}
+button{background:#cef577;font-weight:bold;cursor:pointer}button:disabled{opacity:.6}
+nav,.pair{display:flex;gap:8px}nav button{font-size:14px;background:white;padding:10px 4px}
+nav .active{color:white;background:#123632}.pair>*{flex:1;margin:0}
+img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none} @media(max-width:740px){section{grid-template-columns:1fr}main{padding:14px}}
+</style>
+<header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
+<main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
+<h1>Design a printable object</h1>
+<section><form id="form">
+<nav><button type="button" class="active" value="text">Text to 3D</button><button type="button" value="image">Image to 3D</button><button type="button" value="reference">2D reference</button></nav>
+<label id="words">Object description<textarea id="prompt" rows="5" maxlength="800" required placeholder="A small ceramic owl with folded wings and a wide, flat base"></textarea></label>
+<label id="photo" hidden>Single photo<input type="file" accept="image/png,image/jpeg" id="file"></label>
+<div id="settings"><div class="pair"><label>Longest side (mm)<input id="mm" type="number" min="1" max="1000" value="100" required></label>
+<label>Mesh detail<select id="resolution"><option>128</option><option selected>256</option><option>384</option><option>512</option></select></label></div>
+<label>Primary load<select id="load"><option value="display">Display only</option><option value="bending">Bending</option><option value="compression">Compression</option><option value="changing">Multiple directions</option></select></label></div>
+<button id="go">Create locally →</button><p>Files stay on this computer. The first run may download model weights.</p></form>
+<article aria-live="polite"><small>OUTPUT &nbsp; / &nbsp; REVIEW</small><h2 id="state">Ready to create</h2><img hidden id="preview" alt="Generated reference">
+<div id="links"></div><p id="tips">Use a clear silhouette and connected features. Check scale, supports and thin walls in Snapmaker Orca before printing.</p>
+<details hidden id="details"><summary>Inspect mesh report</summary><pre id="report"></pre></details></article></section>
+<form id="compare" style="margin-top:20px">
+<h2>Compare support layouts</h2>
+<p>Enter total grams from Orca, including scaffolding, interfaces, brim and purge. Only approve layouts that pass layer preview, fit and load checks. Entries last until you reload.</p>
+<div id="trials"></div>
+<div class="pair"><button type="button" id="add">+ Add layout</button><button>Choose lightest</button></div>
+<p id="winner" role="status"></p>
+</form></main>
+<script>
+const el=id=>document.getElementById(id)
+let mode='text'
+for(const b of document.querySelectorAll('nav button')) b.onclick=()=>{
+ mode=b.value
+ for(const c of document.querySelectorAll('nav button'))c.classList.toggle('active',b===c)
+ el('words').hidden=el('file').required=mode==='image'
+ el('photo').hidden=el('prompt').required=mode!=='image'
+ el('settings').hidden=mode==='reference'
+}
+async function api(url,body){
+ const headers={Authorization:'Bearer TOKEN_VALUE'}
+ if(typeof body==='string')headers['Content-Type']='application/json'
+ const r=await fetch(url,body?{method:'POST',headers,body}:{})
+ const j=await r.json()
+ if(!r.ok)throw Error(j.error)
+ return j
+}
+el('form').onsubmit=async e=>{
+ e.preventDefault()
+ const spec={mode,prompt:el('prompt').value,longest_mm:+el('mm').value,resolution:+el('resolution').value,load:el('load').value}
+ el('go').disabled=true
+ el('preview').hidden=el('details').hidden=true
+ el('state').textContent='Preparing…'
+ el('links').replaceChildren()
+ el('tips').textContent=''
+ try{
+ if(mode==='image'){const data=new FormData();data.append('image',el('file').files[0]);spec.filename=(await api('/upload',data)).filename}
+ const job=await api('/jobs',JSON.stringify(spec))
+ while(true){
+ const d=await api('/jobs/'+job.id)
+ el('state').textContent=d.state
+ if(d.reference && el('preview').hidden){
+ el('preview').hidden=false;el('preview').src=d.reference
+ const a=document.createElement('a');a.href=d.reference;a.download=d.filename;a.textContent='Save reference PNG';el('links').append(a)}
+ if(d.state==='failed')throw Error(d.error)
+ if(d.state==='done'){
+ el('state').textContent='Ready for review'
+ if(d.stl){
+ const a=document.createElement('a');a.href=d.stl;a.textContent='Download STL ↓';el('links').append(a)
+ const r=d.report, best=r.support_candidates[0]
+ el('tips').textContent=(!r.watertight||!r.consistent_winding||r.components!==1?'Check mesh defects or separate shells. ':'')+'Start with '+d.starting_profile+'. Try rotation '+best.rotation+' for lower supports. Verify bed contact, strength and total grams in Orca.'
+ el('details').hidden=false;el('report').textContent=JSON.stringify(r,null,2)}
+ break}
+ await new Promise(resolve=>setTimeout(resolve,2000))
+ }
+ }catch(err){el('state').textContent='Check input or setup';el('tips').textContent=err.message}
+ finally{el('go').disabled=false}
+}
+function trial(name){
+ const row=document.createElement('div')
+ row.className='pair'
+ row.style.marginBottom='16px'
+ row.innerHTML='<label>Layout<input maxlength="80"></label><label>Total g<input type="number" min="0.01" step="any"></label><label>Passes checks<input type="checkbox" style="width:22px;height:22px"></label>'
+ row.querySelector('input').value=name
+ el('trials').append(row)
+}
+;['Reoriented, no supports','Tree on plate','Normal supports'].forEach(trial)
+el('add').onclick=()=>trial('')
+el('compare').oninput=()=>el('winner').textContent=''
+el('compare').onsubmit=e=>{
+ e.preventDefault()
+ const options=[]
+ for(const row of el('trials').children){
+ const [name,g,ok]=row.querySelectorAll('input')
+ if(ok.checked && name.value.trim() && +g.value>0)options.push([+g.value,name.value])
+ }
+ options.sort((a,b)=>a[0]-b[0])
+ el('winner').textContent=options.length?options[0][1]+' · '+options[0][0]+' g · '+options.length+' passing layouts':'Enter grams and approve a viable layout first.'
+}
+</script></html>

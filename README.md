@@ -1,4 +1,61 @@
-# U1 Photo
+# U1 Print Studio
+
+Local Linux desktop workflow for an RTX 5090. Extract the entire ZIP, including .agents. Run from the project directory. The optional OpenAI example is the only paid path. No printer control.
+
+## Start here
+
+Install Python 3.11 with venv and development headers, Git, a C++ build toolchain and CUDA toolkit 12.8. Check nvcc --version and nvidia-smi. Allow substantial disk and system RAM for diffusion offload. Review upstream packages before installing. Desktop setup uses third-party builds that have not been verified on this GPU.
+
+```bash
+bash desktop.sh setup
+.venv/bin/python -m unittest test_local
+bash desktop.sh studio
+```
+
+Open http://127.0.0.1:8765 in the same desktop session. The launcher selects the RTX 5090 by UUID unless CUDA_VISIBLE_DEVICES is already set. The second GPU is left idle. For images only, bash setup.sh skips the text environment. For a missing text environment run bash setup-text.sh. Avoid concurrent CLI and studio inference.
+
+* Text to 3D runs [FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) in a separate process, then TripoSR. Flux weights download on first use. If prompted, accept the model terms at Hugging Face and authenticate locally with .text/bin/huggingface-cli login. Image mode works independently.
+* 2D reference saves a PNG for inspection. To reuse it download it and select it under Image to 3D. Single-view inference approximates hidden details.
+* The UI downloads STL and shows a mesh report. Job history is in memory. Files persist under inputs/ and outputs/. No automatic toolpath validation.
+* The optional Codex skill lives in [.agents/skills/u1-design](.agents/skills/u1-design/SKILL.md). Start Codex from this folder and ask “Use $u1-design to design an articulated owl with a fixed base.” It prompts for slicer use, installation guidance or files only. See [Orca setup](.agents/skills/u1-design/orca.md). The upstream MCP requires a compatible separate install for automation.
+
+## Local API and optional OpenAI client
+
+GET http://127.0.0.1:8765/openapi.json provides the OpenAPI 3.1 schema. Keep loopback private. The same-user UI embeds the session token. This does not protect against other users on the same machine. Do not expose or tunnel the server. In a second terminal enter the token printed by the studio.
+
+```bash
+read -rs U1_TOKEN
+export U1_TOKEN
+base=http://127.0.0.1:8765
+curl -H "Authorization: Bearer $U1_TOKEN" -F image=@object.png "$base/upload"
+# Use the returned filename for image mode. Text example below.
+curl -H "Authorization: Bearer $U1_TOKEN" -H 'Content-Type: application/json' -d '{"mode":"text","prompt":"round owl figurine","longest_mm":80}' "$base/jobs"
+# Replace ID with the returned id
+curl "$base/jobs/ID"
+curl -f "$base/jobs/ID/stl" -o owl.stl
+```
+
+POST /upload returns filename. POST /jobs returns id. GET /jobs/{id} gives queued, running, done or failed in state and available result links. Download kinds are png and stl. Inspect error on failure. To connect a tool-capable OpenAI model, set OPENAI_API_KEY and OPENAI_MODEL locally and run the following command with U1_TOKEN exported. The local adapter sends the prompt and tool schema to the [Responses API](https://developers.openai.com/api/docs/guides/function-calling), validates the returned arguments, submits one local job and prints its ID. It does not upload image bytes. API billing is separate from Codex. Skip this command for an entirely local workflow.
+
+```bash
+.venv/bin/python openai_job.py "Create a 90 mm long toy tugboat with a flat base"
+```
+
+## Assembly, infill and support material
+
+```bash
+.venv/bin/python joints.py model.stl ball 15 15 20 --out outputs/head
+.venv/bin/python supports.py outputs/head/socket.stl
+.venv/bin/python compare.py tests.csv 45
+python3 inspect_gcode.py existing.gcode
+```
+
+Use ball, pivot or snap. Supply X Y Z in STL millimeters and a new output directory. The horizontal cut needs solid stock of radius 7 mm from Z−3 through Z+12. The ball adds 5 mm of separation and pivot adds 0.4 mm. Radial clearance defaults to 0.25 mm. Print a test coupon before use. Rotate and arrange parts independently. This is a manual seam, not semantic segmentation. Test insertion force, retention and motion. Do not rely on prototype joints for safety-critical use.
+
+The UI recommends six axis-aligned orientations ranked by projected steep surface area times bed height with a contact filter. This ignores bridges, occlusion, support branching and actual filament paths. Inspect each viable variant in Orca. Compare passing slice totals in the UI. For physical tests use CSV columns profile,grams,newtons. Each profile identifies a full layout, orientation and settings. Include all material in grams. The argument 45 is an example minimum load with margin. Output tuples give worst mass, profile, weakest observed load and sample count in ascending mass order. Repeat tests under matched conditions.
+
+The G-code inspector is read-only. It reports a hash, command counts and selected events with line numbers. Always review the original context and preview edits separately.
+
 
 Local single-photo reconstruction for a Linux RTX 5090 desktop. Produces OBJ, STL and a JSON inspection report. No printer connection, slicing, paid API or cloud inference. Photos stay on the desktop. Setup and first use need internet for dependencies and weights.
 
@@ -17,7 +74,7 @@ Assumes Linux x86-64, current NVIDIA driver supporting CUDA 12.8, CUDA toolkit 1
 ```bash
 nvidia-smi
 nvcc --version
-bash setup.sh
+bash desktop.sh setup
 cp /path/to/your/photo.jpg inputs/object.jpg
 .venv/bin/python pipeline.py object.jpg --mm 100 --resolution 256
 ```
@@ -29,7 +86,7 @@ Use a sharp three-quarter view with the whole subject visible against a plain co
 With Codex CLI on the desktop, run from the repo root after setup, then start a fresh Codex session.
 
 ```bash
-codex mcp add u1-photo -- "$PWD/.venv/bin/python" "$PWD/pipeline.py" --mcp
+codex mcp add u1-photo -- "$PWD/desktop.sh" mcp
 codex mcp list
 ```
 

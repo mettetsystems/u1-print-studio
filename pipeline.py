@@ -31,7 +31,9 @@ def export(mesh, size, folder):
     path = folder / "preview.stl"
     mesh.export(str(path))
     check = trimesh.load(str(path), force="mesh")
+    from supports import orientations
     report = dict(file=str(path), dimensions_mm=check.extents.round(3).tolist(),
+                  support_candidates=orientations(check.triangles),
                   triangles=len(check.faces), watertight=bool(check.is_watertight),
                   consistent_winding=bool(check.is_winding_consistent),
                   components=int(check.body_count),
