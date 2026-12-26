@@ -97,3 +97,9 @@ Example request — “Use U1-Print-Studio to generate object.jpg at 100 mm alon
 Open outputs/<job>/preview.stl in Snapmaker Orca with your U1 profile. STL is unitless, so import in millimeters. Check report.json for dimensions, multiple components, open edges and inconsistent winding. Inspect even a closed mesh for thin walls, self-intersections, floating parts and invented details. Orient it, slice and review layers before printing. STL carries no color. The original mesh is in 0/mesh.obj. Check run.log if inference fails.
 
 Run `.venv/bin/python pipeline.py --test` to check STL export without running inference. GPU setup and inference still need validation on the desktop. Inputs, generated files, dependencies and weights are excluded from Git.
+
+## Inspect a model
+
+The built-in WebGL 2 viewer opens generated STLs automatically. Choose **Open local STL** to inspect a binary or ASCII STL up to 128 MiB without uploading it. Drag or use arrow keys to rotate, scroll or press +/− to zoom, and use Top, Reset, Edges or Full screen to inspect details. Dimensions are X × Y × Z assuming millimeters. Viewing leaves the file unchanged. A local preview replaces only the view. The generated download still points to the original job.
+
+For articulated figures, inspect each joint half separately. The viewer displays one mesh at a time and does not simulate fit or motion. Run node viewer.test.js for parser checks.

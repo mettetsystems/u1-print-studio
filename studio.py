@@ -66,6 +66,10 @@ def run(key, spec):
         data.update(state='failed', error=str(exc)[:600])
 
 
+async def viewer_script(request):
+    return FileResponse(ROOT/'viewer.js', media_type='text/javascript')
+
+
 async def home(request):
     return HTMLResponse((ROOT/'index.html').read_text().replace('TOKEN_VALUE', TOKEN),
                         headers={'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY'})
@@ -130,7 +134,7 @@ async def schema(request):
         '/jobs/{id}/{kind}':{'get':operation('downloadResult',args=['id','kind'])}}})
 
 
-app = Starlette(routes=[Route('/',home), Route('/openapi.json',schema),
+app = Starlette(routes=[Route('/',home), Route('/viewer.js',viewer_script), Route('/openapi.json',schema),
     Route('/upload',submit,methods=['POST']), Route('/jobs',submit,methods=['POST']),
     Route('/jobs/{id}',lookup), Route('/jobs/{id}/{kind}',lookup)])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'])

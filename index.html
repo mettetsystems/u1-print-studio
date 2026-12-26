@@ -18,6 +18,16 @@ nav,.pair{display:flex;gap:8px}nav button{font-size:14px;background:white;paddin
 nav .active{color:white;background:#123632}.pair>*{flex:1;margin:0}
 img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 [hidden]{display:none} @media(max-width:740px){section{grid-template-columns:1fr}main{padding:14px}}
+#viewport{position:relative;border-radius:14px;overflow:hidden;background:radial-gradient(ellipse at center,#325e56,#0b2625)}
+#model{display:block;width:100%;height:clamp(280px,39vw,430px);touch-action:none;cursor:grab}
+#model:active{cursor:grabbing}
+#tools{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#tools button,#openStl{width:auto;font-size:14px;padding:8px 12px;margin:0}
+#tools button{background:#25504b;color:white;border:1px solid #427067}
+#tools button[aria-pressed=true]{background:#cef577;color:#123632}
+#viewport:fullscreen #model{height:calc(100vh - 100px)}
+#viewport:fullscreen{padding:12px}
+#meshInfo{display:block;margin:10px 0;overflow-wrap:anywhere}
 </style>
 <header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
 <main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
@@ -30,7 +40,18 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <label>Mesh detail<select id="resolution"><option>128</option><option selected>256</option><option>384</option><option>512</option></select></label></div>
 <label>Primary load<select id="load"><option value="display">Display only</option><option value="bending">Bending</option><option value="compression">Compression</option><option value="changing">Multiple directions</option></select></label></div>
 <button id="go">Create locally →</button><p>Files stay on this computer. The first run may download model weights.</p></form>
-<article aria-live="polite"><small>OUTPUT &nbsp; / &nbsp; REVIEW</small><h2 id="state">Ready to create</h2><img hidden id="preview" alt="Generated reference">
+<article aria-live="polite"><small>OUTPUT &nbsp; / &nbsp; REVIEW</small><h2 id="state">Ready to create</h2><input type="file" id="stlFile" accept=".stl" hidden>
+<button id="openStl">Open local STL</button>
+<small id="meshInfo">View a file here without uploading it.</small>
+<div id="viewport" hidden>
+<canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to rotate. Scroll or use plus and minus to zoom."></canvas>
+<div id="tools">
+<button id="fitView">Reset</button><button id="topView">Top</button>
+<button id="less" aria-label="Zoom out">−</button><button id="more" aria-label="Zoom in">+</button>
+<button id="edges" aria-pressed="false">Edges</button><button id="expand">Full screen</button>
+</div><small>Drag to orbit · Scroll to zoom · STL units shown as mm</small>
+</div>
+<img hidden id="preview" alt="Generated reference">
 <div id="links"></div><p id="tips">Use a clear silhouette and connected features. Check scale, supports and thin walls in Snapmaker Orca before printing.</p>
 <details hidden id="details"><summary>Inspect mesh report</summary><pre id="report"></pre></details></article></section>
 <form id="compare" style="margin-top:20px">
@@ -40,6 +61,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <div class="pair"><button type="button" id="add">+ Add layout</button><button>Choose lightest</button></div>
 <p id="winner" role="status"></p>
 </form></main>
+<script src="/viewer.js"></script>
 <script>
 const el=id=>document.getElementById(id)
 let mode='text'
@@ -62,6 +84,7 @@ el('form').onsubmit=async e=>{
  e.preventDefault()
  const spec={mode,prompt:el('prompt').value,longest_mm:+el('mm').value,resolution:+el('resolution').value,load:el('load').value}
  el('go').disabled=true
+ window.stlViewer?.clear()
  el('preview').hidden=el('details').hidden=true
  el('state').textContent='Preparing…'
  el('links').replaceChildren()
@@ -79,6 +102,7 @@ el('form').onsubmit=async e=>{
  if(d.state==='done'){
  el('state').textContent='Ready for review'
  if(d.stl){
+ window.stlViewer?.load(d.stl)
  const a=document.createElement('a');a.href=d.stl;a.textContent='Download STL ↓';el('links').append(a)
  const r=d.report, best=r.support_candidates[0]
  el('tips').textContent=(!r.watertight||!r.consistent_winding||r.components!==1?'Check mesh defects or separate shells. ':'')+'Start with '+d.starting_profile+'. Try rotation '+best.rotation+' for lower supports. Verify bed contact, strength and total grams in Orca.'

@@ -1,0 +1,11 @@
+const readSTL=require('./viewer.js')
+const assert=require('node:assert/strict')
+const ascii=new TextEncoder().encode('solid shape\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid shape').buffer
+const binary=new ArrayBuffer(134)
+new DataView(binary).setUint32(80,1,true)
+new Float32Array(binary,96,9).set([0,0,0,2,0,0,0,3,0])
+assert.deepEqual(readSTL(binary),readSTL(ascii))
+assert.deepEqual(readSTL(binary).size,[2,3,0])
+assert.throws(()=>readSTL(binary.slice(0,130)))
+new DataView(binary).setFloat32(96,NaN,true)
+assert.throws(()=>readSTL(binary))
