@@ -80,3 +80,33 @@ class Tests(unittest.TestCase):
             with patch('studio.CAD_ONLY', mode):
                 schema = json.loads(asyncio.run(request('/openapi.json'))[1])
                 self.assertEqual(schema['servers'][0]['url'], studio.BASE_URL)
+
+    def test_cad_upload(self):
+        import io
+        from PIL import Image
+        from starlette.requests import Request
+        from studio import submit
+
+        def upload(data):
+            body = (b'--test\r\nContent-Disposition: form-data; name="image"; filename="base.png"\r\n'
+                    b'Content-Type: image/png\r\n\r\n' + data + b'\r\n--test--\r\n')
+            async def receive():
+                return {'type':'http.request', 'body':body, 'more_body':False}
+            req = Request(dict(type='http', method='POST', path='/upload', query_string=b'',
+                               headers=[(b'content-type', b'multipart/form-data; boundary=test'),
+                                        (b'authorization', ('Bearer '+TOKEN).encode())]), receive)
+            return asyncio.run(submit(req))
+
+        with tempfile.TemporaryDirectory() as tmp, patch('studio.ROOT', Path(tmp)), patch('studio.CAD_ONLY', True):
+            folder = Path(tmp)/'inputs'
+            folder.mkdir()
+            self.assertEqual(upload(b'fake').status_code,422)
+            for fmt in ('PNG','JPEG'):
+                data = io.BytesIO()
+                Image.new('RGB',(8,10)).save(data,fmt)
+                response = upload(data.getvalue())
+                self.assertEqual(response.status_code,200)
+                with Image.open(folder/json.loads(response.body)['filename']) as saved:
+                    self.assertEqual(saved.size,(8,10))
+                    self.assertEqual(saved.format,'PNG')
+            self.assertEqual(len(list(folder.iterdir())),2)

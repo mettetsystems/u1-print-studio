@@ -91,7 +91,7 @@ async def home(request):
 
 
 async def submit(request):
-    if CAD_ONLY:
+    if CAD_ONLY and request.url.path != '/upload':
         return JSONResponse({'error':'GPU generation is disabled in CAD mode'},503)
     if not secrets.compare_digest(request.headers.get('authorization','').encode(), ('Bearer '+TOKEN).encode()):
         return JSONResponse({'error':'Invalid local token'}, 401)
@@ -102,12 +102,18 @@ async def submit(request):
                 if not upload.size or upload.size > 16_000_000:
                     raise ValueError('Maximum 16 MB')
                 from PIL import Image
-                with Image.open(upload.file, formats=['JPEG','PNG']) as photo:
+                try:
+                    decoded = Image.open(upload.file, formats=['JPEG','PNG'])
+                except (Image.DecompressionBombError, OSError) as exc:
+                    raise ValueError('Choose a valid PNG or JPEG up to 24 megapixels') from exc
+                with decoded as photo:
                     if photo.width * photo.height > 24000000:
                         raise ValueError('Maximum 24 megapixels')
                     name = uuid4().hex + '.png'
                     from PIL.ImageOps import exif_transpose
-                    exif_transpose(photo).convert('RGBA').save(ROOT/'inputs'/name)
+                    image = exif_transpose(photo).convert('RGBA')
+                    image.info.clear()
+                    image.save(ROOT/'inputs'/name)
                 return JSONResponse({'filename':name})
         spec = Job.model_validate(await request.json())
     except (ValueError, OSError, KeyError, AttributeError) as e:
@@ -140,17 +146,18 @@ def operation(name, status='200', body=None, args=()):
 
 
 async def schema(request):
-    if CAD_ONLY:
-        return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 CAD viewer','version':'1.0'},'servers':[{'url':BASE_URL}],'paths':{}})
     upload = {'type':'object','required':['image'],'properties':{'image':{'type':'string','format':'binary'}}}
-    return JSONResponse({'openapi':'3.1.0','info':{'title':'U1 Studio','version':'1.0'},
+    schema_doc = {'openapi':'3.1.0','info':{'title':'U1 CAD viewer' if CAD_ONLY else 'U1 Studio','version':'1.0'},
         'servers':[{'url':BASE_URL}],
         'components':{'securitySchemes':{'local':{'type':'http','scheme':'bearer'}}},
         'paths':{
         '/upload':{'post':operation('uploadImage','200',{'multipart/form-data':{'schema':upload}})},
         '/jobs':{'post':operation('createJob','202',{'application/json':{'schema':Job.model_json_schema()}})},
         '/jobs/{id}':{'get':operation('getJob',args=['id'])},
-        '/jobs/{id}/{kind}':{'get':operation('downloadResult',args=['id','kind'])}}})
+        '/jobs/{id}/{kind}':{'get':operation('downloadResult',args=['id','kind'])}}}
+    if CAD_ONLY:
+        schema_doc['paths'] = {'/upload':schema_doc['paths']['/upload']}
+    return JSONResponse(schema_doc)
 
 
 app = Starlette(routes=[Route('/',home), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),

@@ -23,6 +23,12 @@ Open http://127.0.0.1:47831 for STL review, joint pins and parts sheets. Use Cod
 
 The full desktop setup also installs CadQuery in .cad to isolate its dependencies. The u1-cad MCP offers make_spacer and make_hinge. Both save STEP, STL and design.json under outputs/. The hinge is an unretained loose-pin prototype with no fasteners or motion stops. Setup tests STEP round trips and static interference. Check print tolerances, retention and full travel separately. For other designs the skill can write [CadQuery](https://cadquery.readthedocs.io/en/stable/quickstart.html) Python source and run it using .cad/bin/python.
 
+## Upload reference photos
+
+In either mode, drop JPEG or PNG files into **Reference photos** or select multiple files. Each image can be up to 16 MB and 24 megapixels. Assign views, copy the instructions and paste them into Codex from this repository. In GPU mode choose **Use for Image to 3D** on one picture to use it for reconstruction.
+
+The server saves orientation-corrected PNGs under inputs/ with unique names. The gallery and view labels last until refresh. Excluding a picture removes it from the instructions and preview only. Saved images remain on disk and are ignored by Git. Uploading alone stays local. Asking a hosted model to inspect them can send images to that provider.
+
 ## Optional application connectors
 
 The project skill chooses from tools available to Codex. The browser and standalone OpenAI job adapter do not orchestrate MCP. Registration changes your Codex configuration. Check make mcp-list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.

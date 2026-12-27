@@ -52,14 +52,36 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #parts>div{padding:10px 0;border-bottom:1px solid #d2dbd6;overflow-wrap:anywhere}
 #sheet .remove{width:auto;background:none;color:#85402d;padding:4px 8px;margin:0 0 0 auto}
 @media(max-width:740px){#sheetGrid{grid-template-columns:1fr}}
+#references{margin-bottom:20px}
+#references h2{margin:0 0 12px}
+#dropZone{display:block;border:2px dashed #78a596;padding:20px;text-align:center;border-radius:12px;background:#f4faf4;cursor:pointer}
+#dropZone.over{background:#e4ffbb;border-color:#326453}
+#gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+#gallery figure{margin:0;min-width:0;border:1px solid #ccd7d0;border-radius:14px;padding:10px}
+#gallery img{width:100%;height:148px;object-fit:contain;background:#edf2ef}
+#gallery figcaption{overflow-wrap:anywhere;font-size:14px}
+#gallery button,#references button{font-size:14px;padding:9px}
+#referenceText{font:13px monospace}
 </style>
 <header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
 <main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
 <h1>Design a printable object</h1>
+<form id="references">
+<h2>Reference photos</h2>
+<button id="dropZone" type="button">Choose photos or drop them here<br><small>JPEG or PNG · Up to 16 MB and 24 megapixels each</small></button>
+<input id="basePhotos" hidden type="file" multiple accept="image/jpeg,image/png">
+<p id="uploadStatus" role="status">Add front, side and back views for CAD design. Files save locally in inputs/. Previews last until reload.</p>
+<div id="gallery"></div>
+<div id="handoff" hidden>
+<label>Instructions for Codex<textarea id="referenceText" readonly rows="4"></textarea></label>
+<button type="button" id="copyReferences">Copy instructions</button>
+<small>Paste into Codex in this project. Uploading does not run a model or send pictures to a cloud service.</small>
+</div>
+</form>
 <section><form id="form">
 <nav><button type="button" class="active" value="text">Text to 3D</button><button type="button" value="image">Image to 3D</button><button type="button" value="reference">2D reference</button></nav>
 <label id="words">Object description<textarea id="prompt" rows="5" maxlength="800" required placeholder="A small ceramic owl with folded wings and a wide, flat base"></textarea></label>
-<label id="photo" hidden>Single photo<input type="file" accept="image/png,image/jpeg" id="file"></label>
+<label id="photo" hidden>Single photo<input type="file" accept="image/png,image/jpeg" id="file"><small id="picked"></small></label>
 <div id="settings"><div class="pair"><label>Longest side (mm)<input id="mm" type="number" min="1" max="1000" value="100" required></label>
 <label>Mesh detail<select id="resolution"><option>128</option><option selected>256</option><option>384</option><option>512</option></select></label></div>
 <label>Primary load<select id="load"><option value="display">Display only</option><option value="bending">Bending</option><option value="compression">Compression</option><option value="changing">Multiple directions</option></select></label></div>
@@ -122,11 +144,84 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <script src="/sheet.js"></script>
 <script>
 const el=id=>document.getElementById(id)
+let selectedReference=''
+const zone=el('dropZone'), photos=el('basePhotos')
+const saved=[]
+function updateReferences(){
+ el('handoff').hidden=!saved.length
+ el('referenceText').value='Use $u1-design to inspect these reference photos and build a parametric CAD model. Ask me for missing dimensions before modeling.\n'+saved.map(item=>item.view.value+' — inputs/'+item.filename).join('\n')
+ el('copyReferences').textContent='Copy instructions'
+}
+el('copyReferences').onclick=async()=>{
+ try{
+  await navigator.clipboard.writeText(el('referenceText').value)
+  el('copyReferences').textContent='Copied'
+ }catch{
+  el('referenceText').select()
+  el('copyReferences').textContent='Press Ctrl+C to copy'
+ }
+}
+async function uploadReferences(files){
+ for(const file of files){
+  const card=document.createElement('figure'), caption=document.createElement('figcaption')
+  el('gallery').append(card)
+  card.append(caption)
+  caption.textContent=file.name+' · Saving…'
+  try{
+   if(file.size>16000000)throw Error('File exceeds 16 MB')
+   const data=new FormData()
+   data.append('image',file)
+   const {filename}=await api('/upload',data)
+   const img=new Image()
+   img.alt=file.name
+   img.src=URL.createObjectURL(file)
+   card.prepend(img)
+   caption.textContent=file.name
+   const view=document.createElement('select')
+   view.setAttribute('aria-label','View of '+file.name)
+   for(const label of ['Reference','Front','Back','Left','Right','Top','Bottom','Detail'])view.add(new Option(label))
+   view.onchange=updateReferences
+   card.append(view)
+   const item={filename,view}
+   saved.push(item)
+   if(!el('form').hidden){
+    const use=document.createElement('button')
+    use.type='button';use.textContent='Use for Image to 3D'
+    use.onclick=()=>{
+     document.querySelector('nav button[value=image]').click()
+     selectedReference=filename
+     el('file').value=''
+     el('file').required=false
+     el('picked').textContent='Selected '+file.name
+     el('form').scrollIntoView()
+    }
+    card.append(use)
+   }
+   const remove=document.createElement('button')
+   remove.type='button';remove.textContent='Exclude from instructions'
+   remove.onclick=()=>{
+    saved.splice(saved.indexOf(item),1)
+    URL.revokeObjectURL(img.src)
+    card.remove()
+    updateReferences()
+   }
+   card.append(remove)
+   updateReferences()
+  }catch(err){caption.textContent=file.name+' · '+err.message}
+ }
+}
+zone.onclick=()=>photos.click()
+photos.onchange=()=>{uploadReferences(Array.from(photos.files));photos.value=''}
+zone.ondragover=e=>{e.preventDefault();zone.classList.add('over')}
+zone.ondragleave=()=>zone.classList.remove('over')
+zone.ondrop=e=>{e.preventDefault();zone.classList.remove('over');uploadReferences(Array.from(e.dataTransfer.files))}
+el('file').onchange=()=>{selectedReference='';el('picked').textContent='';el('file').required=true}
 let mode='text'
 for(const b of document.querySelectorAll('nav button')) b.onclick=()=>{
  mode=b.value
  for(const c of document.querySelectorAll('nav button'))c.classList.toggle('active',b===c)
- el('words').hidden=el('file').required=mode==='image'
+ el('words').hidden=mode==='image'
+ el('file').required=mode==='image'&&!selectedReference
  el('photo').hidden=el('prompt').required=mode!=='image'
  el('settings').hidden=mode==='reference'
 }
@@ -148,7 +243,8 @@ el('form').onsubmit=async e=>{
  el('links').replaceChildren()
  el('tips').textContent=''
  try{
- if(mode==='image'){const data=new FormData();data.append('image',el('file').files[0]);spec.filename=(await api('/upload',data)).filename}
+ if(mode==='image'&&selectedReference)spec.filename=selectedReference
+ else if(mode==='image'){const data=new FormData();data.append('image',el('file').files[0]);spec.filename=(await api('/upload',data)).filename}
  const job=await api('/jobs',JSON.stringify(spec))
  while(true){
  const d=await api('/jobs/'+job.id)
