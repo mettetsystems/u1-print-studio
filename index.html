@@ -40,6 +40,17 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #pins .pair>*{min-width:110px}
 #pins #removePin{color:#ffc2b7}
 #tools{padding:0 8px}
+#roxy nav{display:flex;flex-wrap:wrap;margin:0 0 10px}
+#roxy button{flex:1;min-width:104px;color:#123632;border-color:transparent}
+#roxy button[aria-pressed=true]{background:#cef577}
+#roxy a{display:inline-block;margin:0 14px 12px 0;font-size:14px}
+#poseBar{display:flex;align-items:center;gap:14px;margin:10px 16px}
+#poseBar[hidden],.jointBar[hidden]{display:none}
+.jointBar{display:flex;gap:18px;margin:10px 16px;flex-wrap:wrap}
+.jointBar label{display:flex;align-items:center;gap:10px;margin:0;flex:1;min-width:195px;white-space:nowrap}
+.jointBar input{padding:0;margin:0;min-width:60px;accent-color:#cef577}
+.jointBar output{min-width:36px;text-align:right;font-variant-numeric:tabular-nums}
+#poseSlide{margin:0;accent-color:#cef577;padding:0}
 #meshInfo{display:block;margin:10px 0;overflow-wrap:anywhere}
 #sheet{margin-top:22px}
 #sheet h2{margin-top:0}
@@ -87,13 +98,38 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <label>Primary load<select id="load"><option value="display">Display only</option><option value="bending">Bending</option><option value="compression">Compression</option><option value="changing">Multiple directions</option></select></label></div>
 <button id="go">Create locally →</button><p>Files stay on this computer. The first run may download model weights.</p></form>
 <article aria-live="polite"><small>OUTPUT &nbsp; / &nbsp; REVIEW</small><h2 id="state">Ready to create</h2><input type="file" id="stlFile" accept=".stl" hidden>
+<div id="roxy" hidden>
+<nav aria-label="Kit views">
+<button data-kit="roxy">Assembled</button><button data-kit="standing">Pose Roxy</button>
+<button data-kit="bend">Hip bend</button><button data-kit="hips">Hip joints</button>
+<button data-kit="shoulders">Shoulders</button>
+<button data-kit="bike">Motorcycle</button><button data-kit="plate">Parts overview</button>
+</nav>
+<a href="/roxy/Roxy-Wide.zip" download>5 plates · 73 mm gaps</a>
+<a href="/roxy/Roxy-Two.zip" download>2 plates · 28 mm gaps</a>
+<a href="/roxy/preview.png">Front preview</a><a href="/roxy/rear.png">Rear preview</a>
+</div>
 <button id="openStl">Open local STL</button>
 <small id="meshInfo">View a file here without uploading it.</small>
 <div id="viewport" hidden>
+<label id="poseBar" hidden><span id="poseStart">Seated</span><input type="range" id="poseSlide" min="0" max="16" value="16" aria-label="Rider pose from seated to standing"><span id="poseEnd">Standing</span></label>
+<div id="jointAxes" class="jointBar" hidden>
+<label>Swivel<input type="range" data-axis="swivel" value="0"><output>0°</output></label>
+<label>Hinge out<input type="range" data-axis="hinge" min="0" value="0"><output>0°</output></label>
+</div>
+<div id="bendBar" class="jointBar" hidden>
+<label>Left hip<input type="range" data-side="L" min="0" max="90" value="90"><output>90°</output></label>
+<label>Right hip<input type="range" data-side="R" min="0" max="90" value="90"><output>90°</output></label>
+</div>
+<div id="earBar" class="jointBar" hidden>
+<label>Left ear<input type="range" data-ear="bunny_L_ear" min="-15" max="15" value="0"><output>0°</output></label>
+<label>Right ear<input type="range" data-ear="bunny_R_ear" min="-15" max="15" value="0"><output>0°</output></label>
+</div>
 <div id="stage"><canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to rotate. Scroll or use plus and minus to zoom."></canvas><canvas id="markers" aria-hidden="true"></canvas></div>
 <div id="tools">
 <button id="fitView">Reset</button><button id="topView">Top</button>
 <button id="less" aria-label="Zoom out">−</button><button id="more" aria-label="Zoom in">+</button>
+<button id="clay" aria-pressed="false" title="Inspect the shape and seams without filament colors">Clay view</button>
 <button id="edges" aria-pressed="false">Edges</button><button id="expand">Full screen</button>
 </div>
 <div id="pins">
@@ -120,8 +156,10 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <h2>Parts sheet</h2>
 <p>Pack separate STLs on a 270 × 270 mm U1 plate. Add files in batches or repeat a part.</p>
 <label>Part files<input id="partFiles" type="file" multiple accept=".stl"></label>
-<div class="pair"><label>Gap (mm)<input type="number" id="gap" min="0" max="60" step="0.1" required value="5"></label>
-<label>Edge (mm)<input type="number" id="margin" min="0" max="100" step="0.1" required value="8"></label></div>
+<div class="pair"><label>Gap (mm)<input type="number" id="gap" min="0" max="150" step="0.1" required value="73"></label>
+<label>Edge (mm)<input type="number" id="margin" min="11" max="100" step="0.1" required value="11"></label></div>
+<label>Prime tower square (mm)<input type="number" id="tower" min="0" max="200" required value="70"></label>
+<small>85% bed area limit. Yellow marks reserved space. Position the actual tower in Orca. Print by layer and check supports and clearance.</small>
 <div id="parts"></div>
 <button id="pack">Arrange plates</button>
 <p role="status" id="sheetStatus">Keep Z preserves your print orientation. Flat chooses the lowest height with a flat contact face.</p>
@@ -144,6 +182,23 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <script src="/sheet.js"></script>
 <script>
 const el=id=>document.getElementById(id)
+if (!el('roxy').hidden) {
+ const buttons=[...el('roxy').querySelectorAll('[data-kit]')]
+ async function selectKit(view){
+   const button=buttons.find(b=>b.dataset.kit===view)
+   if(!button)return
+   const loading=window.stlViewer.load(view==='plate'?'/roxy/U1.stl':'/roxy/assembled.stl','Roxy · '+button.textContent,view)
+   button.ariaPressed='true'
+   await loading
+   if(button.ariaPressed==='true')el('roxy').scrollIntoView()
+ }
+ for(const button of buttons)button.onclick=()=>{
+   history.replaceState(null,'','#'+button.dataset.kit)
+   selectKit(button.dataset.kit)
+ }
+ window.addEventListener('hashchange',()=>selectKit(location.hash.slice(1)))
+ selectKit(location.hash.slice(1))
+}
 let selectedReference=''
 const zone=el('dropZone'), photos=el('basePhotos')
 const saved=[]
@@ -217,9 +272,9 @@ zone.ondragleave=()=>zone.classList.remove('over')
 zone.ondrop=e=>{e.preventDefault();zone.classList.remove('over');uploadReferences(Array.from(e.dataTransfer.files))}
 el('file').onchange=()=>{selectedReference='';el('picked').textContent='';el('file').required=true}
 let mode='text'
-for(const b of document.querySelectorAll('nav button')) b.onclick=()=>{
+for(const b of document.querySelectorAll('#form nav button')) b.onclick=()=>{
  mode=b.value
- for(const c of document.querySelectorAll('nav button'))c.classList.toggle('active',b===c)
+ for(const c of document.querySelectorAll('#form nav button'))c.classList.toggle('active',b===c)
  el('words').hidden=mode==='image'
  el('file').required=mode==='image'&&!selectedReference
  el('photo').hidden=el('prompt').required=mode!=='image'

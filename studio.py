@@ -80,12 +80,22 @@ async def viewer_script(request):
     return FileResponse(ROOT/'viewer.js', media_type='text/javascript')
 
 
+async def kit_file(request):
+    name = request.path_params['name']
+    path = ROOT / 'outputs' / 'roxy' / name
+    if name not in {'assembled.stl', 'U1.stl', 'viewer.json', 'preview.png', 'rear.png', 'standing.png', 'standing.stl', 'U1-color.3mf', 'Roxy-Wide.zip', 'Roxy-Two.zip'} or not path.is_file():
+        return JSONResponse({'error': 'Unknown kit file'}, 404)
+    return FileResponse(path)
+
+
 async def home(request):
     html = (ROOT/'index.html').read_text().replace('TOKEN_VALUE', TOKEN)
     if CAD_ONLY:
         html = html.replace('<form id="form">','<form id="form" hidden>').replace(
             '<section>', '<section style="grid-template-columns:1fr">').replace(
             'Design a printable object','Review CAD parts').replace('Ready to create','Open a CAD export')
+    if (ROOT/'outputs/roxy/viewer.json').is_file():
+        html = html.replace('id="roxy" hidden', 'id="roxy"')
     return HTMLResponse(html,
                         headers={'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY'})
 
@@ -160,7 +170,7 @@ async def schema(request):
     return JSONResponse(schema_doc)
 
 
-app = Starlette(routes=[Route('/',home), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),
+app = Starlette(routes=[Route('/',home), Route('/roxy/{name}',kit_file), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),
     Route('/upload',submit,methods=['POST']), Route('/jobs',submit,methods=['POST']),
     Route('/jobs/{id}',lookup), Route('/jobs/{id}/{kind}',lookup)])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'])

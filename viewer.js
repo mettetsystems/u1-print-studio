@@ -22,6 +22,10 @@ function readSTL(buffer) {
     if (!n || n%9 || n>xyz.length) throw Error('Incomplete STL triangles')
     xyz = xyz.subarray(0,n)
   }
+  return normalizeMesh(xyz)
+}
+
+function normalizeMesh(xyz){
   const lo=[Infinity,Infinity,Infinity], hi=lo.map(x=>-x)
   for (let i=0;i<xyz.length;i++) {
     const a=i%3
@@ -34,6 +38,54 @@ function readSTL(buffer) {
   const center=lo.map((x,i)=>x+size[i]/2)
   for (let i=0;i<xyz.length;i++) xyz[i]=(xyz[i]-center[i%3])/radius
   return {xyz,size,center,radius}
+}
+
+// Hinge motion travels with the rotating socket plug.
+function jointPose(spec,angles){
+  const pose={}
+  for(const [part,turns] of Object.entries(spec.swivel)){
+    const turn=turns[(angles.swivel ?? 0)-spec.minimum]
+    const hinge=spec.hinge[part]?.[angles.hinge ?? 0]
+    pose[part]=hinge ? turn.map(row=>row.map((_,i)=>
+      row[0]*hinge[0][i]+row[1]*hinge[1][i]+row[2]*hinge[2][i]+(i===3?row[3]:0))) : turn
+  }
+  return pose
+}
+
+// Each color range stays attached to its rigid part in every pose.
+function kitView(mesh,manifest,view,step,ears={},angles={}){
+  const groups=manifest.groups || manifest
+  const riding=view==='roxy'
+  const joint=view==='hips' || view==='shoulders'
+  const bend=view==='bend'
+  if(!joint && !bend && view!=='standing' && view!=='bike' && !(riding && Object.keys(ears).length)) return {mesh,groups}
+  const figure=bend || view==='standing'
+  const pose=bend ? {} : joint ? {...manifest[view][step]} : figure ? manifest.poses[step] : {}
+  if(joint && step===0 && manifest.joints?.[view])Object.assign(pose,jointPose(manifest.joints[view],angles))
+  const xyz=new Float32Array(mesh.xyz.length)
+  const visible=[]
+  let first=0, out=0
+  for(const group of groups){
+    const [count,,key]=group
+    const end=first+count*9
+    if(joint ? Object.hasOwn(pose,key) : riding || key.startsWith('bunny_')===figure){
+      visible.push(group)
+      const angle=angles[key.split('_')[1]] ?? 0
+      const m=bend ? manifest.bend[angle][key] : ears[key] || pose[key]
+      for(let i=first;i<end;i+=3){
+        const x=mesh.xyz[i]*mesh.radius+mesh.center[0]
+        const y=mesh.xyz[i+1]*mesh.radius+mesh.center[1]
+        const z=mesh.xyz[i+2]*mesh.radius+mesh.center[2]
+        if(m){
+          for(let j=0;j<3;j++)xyz[out++]=m[j][0]*x+m[j][1]*y+m[j][2]*z+m[j][3]
+        }else{
+          xyz[out++]=x; xyz[out++]=y; xyz[out++]=z
+        }
+      }
+    }
+    first=end
+  }
+  return {mesh:normalizeMesh(xyz.subarray(0,out)),groups:visible}
 }
 
 function renderer(canvas) {
@@ -67,11 +119,12 @@ function renderer(canvas) {
     in vec3 pos;
     in vec3 bary;
     uniform bool edges;
+    uniform vec3 pigment;
     out vec4 color;
     void main(){
       vec3 n=normalize(cross(dFdx(pos),dFdy(pos)));
       float light=.32+.63*max(0.,dot(n,normalize(vec3(-.5,.8,.65))))+.14*n.z;
-      vec3 shaded=vec3(.78,.94,.84)*light;
+      vec3 shaded=pigment*light;
       vec3 lines=smoothstep(vec3(0.),max(fwidth(bary),vec3(.00001)),bary);
       if(edges) shaded=mix(vec3(.04,.17,.16),shaded,min(lines.x,min(lines.y,lines.z)));
       color=vec4(shaded,1.);
@@ -85,14 +138,15 @@ function renderer(canvas) {
   gl.enable(gl.DEPTH_TEST)
   const uniform=name=>gl.getUniformLocation(program,name)
   const scale=uniform('scale'),angles=uniform('angles'),edges=uniform('edges')
-  let count=0
+  let batches=[]
   return {
-    upload(xyz){
+    upload(xyz,groups){
       gl.bufferData(gl.ARRAY_BUFFER,xyz,gl.STATIC_DRAW)
       if (gl.getError()!==gl.NO_ERROR) throw Error('Mesh too large for browser GPU')
-      count=xyz.length/3
+      batches=groups || [[xyz.length/9,[.78,.94,.84]]]
+      if(batches.reduce((sum,[n])=>sum+n,0)!==xyz.length/9) throw Error('Color groups do not match mesh')
     },
-    draw(yaw,pitch,zoom,wire){
+    draw(yaw,pitch,zoom,wire,clay){
       const d=Math.min(devicePixelRatio,2)
       const w=Math.round(canvas.clientWidth*d), h=Math.round(canvas.clientHeight*d)
       if (!w||!h) return
@@ -103,7 +157,12 @@ function renderer(canvas) {
       gl.uniform2f(scale,k/w,k/h)
       gl.uniform2f(angles,yaw,pitch)
       gl.uniform1i(edges,wire)
-      gl.drawArrays(gl.TRIANGLES,0,count)
+      let first=0
+      for(const [triangles,rgb] of batches){
+        gl.uniform3fv(uniform('pigment'),clay ? [.88,.87,.84] : rgb)
+        gl.drawArrays(gl.TRIANGLES,first,triangles*3)
+        first+=triangles*3
+      }
     }
   }
 }
@@ -267,7 +326,7 @@ function initViewer(){
     if (!frame) frame=requestAnimationFrame(()=>{
       frame=0
       if (!box.hidden) {
-        gpu.draw(yaw,pitch,zoom,get('edges').ariaPressed==='true')
+        gpu.draw(yaw,pitch,zoom,get('edges').ariaPressed==='true',get('clay').ariaPressed==='true')
         editor.draw(camera(yaw,pitch),zoom)
       }
     })
@@ -276,11 +335,20 @@ function initViewer(){
   function magnify(f){ zoom=Math.max(.1,Math.min(30,zoom*f)); render() }
   function clear(){
     editor.reset()
+    get('poseBar').hidden=true
+    get('poseSlide').oninput=null
+    get('jointAxes').hidden=true
+    for(const input of get('jointAxes').querySelectorAll('input'))input.oninput=null
+    get('bendBar').hidden=true
+    for(const input of get('bendBar').querySelectorAll('input'))input.oninput=null
+    get('earBar').hidden=true
+    for(const input of get('earBar').querySelectorAll('input'))input.oninput=null
+    for(const button of document.querySelectorAll('[data-kit]'))button.ariaPressed='false'
     serial++
     box.hidden=true
     info.textContent='View a file here without uploading it.'
   }
-  async function load(input){
+  async function load(input,label,view){
     clear()
     const current=serial
     info.textContent='Loading mesh…'
@@ -292,16 +360,96 @@ function initViewer(){
         blob=await response.blob()
       }
       if(blob.size>128*1024*1024) throw Error('Preview limit is 128 MiB. Open this file in Orca.')
+      const manifest=label ? await fetch('/roxy/viewer.json').then(r=>r.json()) : null
       const buffer=await blob.arrayBuffer()
       if(serial!==current) return
-      const mesh=readSTL(buffer)
-      const {xyz,size}=mesh
+      const source=readSTL(buffer)
       gpu ??= renderer(canvas)
-      gpu.upload(xyz)
-      editor.reset(mesh,blob.name||'preview.stl')
-      info.textContent=(blob.name||'Generated STL')+' · '+size.map(x=>+x.toFixed(2)).join(' × ')+' mm · '+(xyz.length/9).toLocaleString()+' triangles'
+      const ears={}, angles={}
+      const display=step=>{
+        const {mesh,groups}=manifest ? kitView(source,manifest,view,step,ears,angles) : {mesh:source}
+        const {xyz,size}=mesh
+        gpu.upload(xyz,groups)
+        editor.reset(mesh,blob.name||'preview.stl')
+        info.textContent=(label||blob.name||'Generated STL')+' · '+size.map(x=>+x.toFixed(2)).join(' × ')+' mm · '+(xyz.length/9).toLocaleString()+' triangles'
+        render()
+      }
+      const slider=get('poseSlide')
+      const joint=view==='hips' || view==='shoulders'
+      if(view==='standing' || joint){
+        get('poseStart').textContent=joint?'Joined':'Seated'
+        get('poseEnd').textContent=joint?'Exploded':'Standing'
+        slider.setAttribute('aria-label',joint?'Separate joint components':'Rider pose from seated to standing')
+        slider.max=(joint ? manifest[view] : manifest.poses).length-1
+        slider.value=slider.max
+        const spec=manifest.joints?.[view]
+        const axes=get('jointAxes').querySelectorAll('input')
+        function resetAxes(){
+          for(const input of axes){
+            angles[input.dataset.axis]=0
+            input.value=0
+            input.nextElementSibling.textContent='0°'
+          }
+        }
+        if(spec){
+          get('jointAxes').hidden=false
+          for(const input of axes){
+            const axis=input.dataset.axis
+            input.min=axis==='swivel'?spec.minimum:0
+            input.max=Number(input.min)+Object.values(spec[axis])[0].length-1
+            input.oninput=()=>{
+              slider.value=0
+              angles[axis]=+input.value
+              input.nextElementSibling.textContent=input.value+'°'
+              display(0)
+            }
+          }
+          resetAxes()
+        }
+        slider.oninput=()=>{
+          if(spec && +slider.value)resetAxes()
+          display(+slider.value)
+        }
+        get('poseBar').hidden=false
+      }
+      if(view==='bend'){
+        get('bendBar').hidden=false
+        for(const input of get('bendBar').querySelectorAll('input')){
+          const side=input.dataset.side
+          input.max=manifest.bend.length-1
+          input.value=input.max
+          angles[side]=+input.value
+          input.nextElementSibling.textContent=input.value+'°'
+          input.oninput=()=>{
+            angles[side]=+input.value
+            input.nextElementSibling.textContent=input.value+'°'
+            display(0)
+          }
+        }
+      }
+      if(manifest?.ears && (view==='roxy' || view==='standing')){
+        get('earBar').hidden=false
+        for(const input of get('earBar').querySelectorAll('input')){
+          const key=input.dataset.ear
+          const degrees=input.nextElementSibling
+          input.value=0
+          degrees.textContent='0°'
+          input.oninput=()=>{
+            const angle=Number(input.value)
+            degrees.textContent=angle+'°'
+            ears[key]=manifest.ears[key][angle-Number(input.min)]
+            display(+slider.value)
+          }
+        }
+      }
+      display(+slider.value)
       box.hidden=false
       reset()
+      if(view==='plate'){ yaw=0; pitch=Math.PI/2; zoom=1.25 }
+      else if(view==='bend'){ yaw=-.45; pitch=.18; zoom=1.14 }
+      else if(joint){ yaw=-1.18; pitch=.32; zoom=1.12 }
+      else if(view==='standing'){ yaw=-1.05; pitch=.1; zoom=1.1 }
+      else if(label){ pitch=.16; zoom=1.2 }
     } catch(e) {
       if(serial===current) info.textContent='Preview unavailable. '+e.message
     }
@@ -312,7 +460,9 @@ function initViewer(){
   get('topView').onclick=()=>{yaw=0;pitch=Math.PI/2;render()}
   get('more').onclick=()=>magnify(1.25)
   get('less').onclick=()=>magnify(.8)
-  get('edges').onclick=function(){this.ariaPressed=this.ariaPressed==='true'?'false':'true';render()}
+  for (const mode of ['edges','clay']){
+    get(mode).onclick=function(){this.ariaPressed=this.ariaPressed==='true'?'false':'true';render()}
+  }
   get('expand').hidden=!document.fullscreenEnabled
   get('expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():box.requestFullscreen()
   document.onfullscreenchange=()=>get('expand').textContent=document.fullscreenElement?'Exit':'Full screen'
@@ -350,4 +500,4 @@ function initViewer(){
   return {load,clear}
 }
 if(typeof window!=='undefined') window.stlViewer=initViewer()
-else module.exports=Object.assign(readSTL,{camera,hitTest})
+else module.exports=Object.assign(readSTL,{camera,hitTest,kitView})

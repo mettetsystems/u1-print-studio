@@ -15,8 +15,14 @@ function pose(mesh,index){
   return {size,index,area}
 }
 
-function packSheet(parts,gap,margin){
+// Keep the complete layout inside a centered square covering at most 85% of the bed.
+const edge85=Math.ceil(270*(1-Math.sqrt(.85))/2)
+function packSheet(parts,gap=73,margin=11,tower=70){
+  margin=Math.max(edge85,margin)
   const side=270-2*margin
+  if(![gap,margin,tower].every(Number.isFinite)||gap<0||tower<0||side<=tower)
+    throw Error('Check the spacing, margin and prime tower size.')
+  const clearance=tower ? tower+8 : 0
   for(const p of parts){
     const [w,h,z]=p.size
     if(Math.max(w,h)>side||z>270||Math.min(w,h,z)<=0)
@@ -24,7 +30,9 @@ function packSheet(parts,gap,margin){
   }
   // Maximal free rectangles. Pad the high edges once to maintain the requested gap.
   function fill(order){
-    let free=[{x:margin,y:margin,w:side+gap,h:side+gap}]
+    const full={x:margin,y:margin,w:side+gap,h:side+gap}
+    // Keep the rear-right corner clear, including an 8 mm buffer to models.
+    let free=clearance ? [{...full,w:full.w-clearance},{...full,h:full.h-clearance}] : [full]
     const placed=[]
     for(const part of order){
       let best
@@ -57,7 +65,7 @@ function packSheet(parts,gap,margin){
     const plates=[]
     while(left.length){
       const plate=fill(left)
-      if(!plate.length)throw Error('Cannot place remaining parts')
+      if(!plate.length)throw Error('A part cannot fit with the 85% limit and tower reserve. Reorient or split it.')
       plates.push(plate)
       const ids=new Set(plate.map(p=>p.id))
       left=left.filter(p=>!ids.has(p.id))
@@ -107,7 +115,16 @@ function initSheet(){
     for(let i=0;i<=270;i+=10){
       ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,270);ctx.moveTo(0,i);ctx.lineTo(270,i);ctx.stroke()
     }
-    const margin=Number(get('margin').value)
+    const margin=Math.max(edge85,Number(get('margin').value))
+    const tower=Number(get('tower').value)
+    if(tower){
+      const corner=270-margin-tower
+      ctx.fillStyle='#ffd068'
+      ctx.fillRect(corner,corner,tower,tower)
+      ctx.save();ctx.translate(corner+tower/2,corner+tower/2);ctx.scale(1,-1)
+      ctx.textAlign='center';ctx.fillStyle='#123632';ctx.font='bold 7px system-ui'
+      ctx.fillText('Prime tower',0,2,tower*.95);ctx.restore()
+    }
     ctx.strokeStyle='#def3cb';ctx.strokeRect(margin,margin,270-2*margin,270-2*margin)
     for(const p of plates[select.selectedIndex]||[]){
       ctx.fillStyle='hsl('+((p.label*47+65)%360)+' 66% 75%)'
@@ -125,7 +142,7 @@ function initSheet(){
     status.textContent='Numbered boxes show part footprints. Arrange to update the layout.'
     draw()
   }
-  for(const id of ['gap','margin','parts'])get(id).oninput=invalidate
+  for(const id of ['gap','margin','tower','parts'])get(id).oninput=invalidate
   get('partFiles').onchange=async e=>{
     const files=Array.from(e.target.files)
     e.target.value=''
@@ -164,7 +181,7 @@ function initSheet(){
           parts.push({...orientation,mesh,name,label,id:parts.length})
         }
       }
-      plates=packSheet(parts,+get('gap').value,+get('margin').value)
+      plates=packSheet(parts,+get('gap').value,+get('margin').value,+get('tower').value)
       select.replaceChildren(...plates.map((p,i)=>new Option('Plate '+(i+1)+' · '+p.length+' parts',i)))
       get('plateActions').hidden=false
       status.textContent=parts.length+' parts across '+plates.length+' plate(s). Boxes show clearance footprints without the gap.'+

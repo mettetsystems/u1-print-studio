@@ -18,3 +18,40 @@ assert.equal(hitTest(faces,camera(0,.7),3,3),null)
 const pt=[.1,.2,-1],view=camera(.4,-1.3)
 const xy=view.slice(0,2).map(row=>row.reduce((v,n,i)=>v+n*pt[i],0))
 assert.ok(hitTest(faces,view,...xy).every((n,i)=>Math.abs(n-pt[i])<1e-6))
+
+const two=readSTL(new TextEncoder().encode('solid shape\n'+
+  'vertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\n'+
+  'vertex 0 0 0\nvertex 4 0 0\nvertex 0 5 0\nendsolid shape').buffer)
+const kit={groups:[[1,[1,0,0],'bike_frame'],[1,[0,1,0],'bunny_head']],
+  poses:[{bunny_head:[[0,-1,0,5],[1,0,0,2],[0,0,1,0]]}]}
+assert.deepEqual(readSTL.kitView(two,kit,'bike').groups,[kit.groups[0]])
+const standing=readSTL.kitView(two,kit,'standing',0)
+assert.deepEqual(standing.groups,[kit.groups[1]])
+assert.ok(standing.mesh.size.every((v,i)=>Math.abs(v-[5,4,0][i])<.00001))
+assert.ok(standing.mesh.center.every((v,i)=>Math.abs(v-[2.5,4,0][i])<.00001))
+const tilted=readSTL.kitView(two,kit,'roxy',0,kit.poses[0])
+assert.equal(tilted.groups.length,2)
+assert.ok(tilted.mesh.size.every((v,i)=>Math.abs(v-[5,6,0][i])<.00001))
+const hipExample={groups:[[1,[0,0,0],'bunny_R_plug'],[1,[1,0,0],'bunny_cap']],
+  hips:[{bunny_R_plug:[[1,0,0,0],[0,1,0,20],[0,0,1,0]]}]}
+const exploded=readSTL.kitView(two,hipExample,'hips',0)
+assert.deepEqual(exploded.groups,[hipExample.groups[0]])
+assert.ok(Math.abs(exploded.mesh.center[1]-21.5)<1e-5)
+const flex={groups:[[1,[1,0,0],'bunny_L_hip'],[1,[1,0,0],'bunny_R_hip']],
+  bend:[{}, {bunny_L_hip:[[1,0,0,10],[0,1,0,0],[0,0,1,0]],
+             bunny_R_hip:[[1,0,0,20],[0,1,0,0],[0,0,1,0]]}]}
+for(const [angles,width] of [[{L:0,R:0},4],[{L:1,R:0},12],[{L:0,R:1},24],[{L:1,R:1},14]]){
+  const pose=readSTL.kitView(two,flex,'bend',0,{},angles)
+  assert.ok(Math.abs(pose.mesh.size[0]-width)<.00001)
+}
+// Rotation of the plug must carry the pin and the hinged limb together.
+const identity=[[1,0,0,0],[0,1,0,0],[0,0,1,0]]
+const swivel=[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]
+const hinge=[[1,0,0,5],[0,1,0,0],[0,0,1,0]]
+const shoulders={groups:[[1,[0,0,0],'bunny_R_sleeve'],[1,[1,0,0],'bike_frame']],
+  shoulders:[{bunny_R_sleeve:identity},{bunny_R_sleeve:hinge}],
+  joints:{shoulders:{minimum:0,swivel:{bunny_R_sleeve:[identity,swivel]},hinge:{bunny_R_sleeve:[identity,hinge]}}}}
+const raised=readSTL.kitView(two,shoulders,'shoulders',0,{},{swivel:1,hinge:1})
+assert.deepEqual(raised.groups,[shoulders.groups[0]])
+assert.ok(Math.abs(raised.mesh.center[1]-6)<1e-5)
+assert.ok(Math.abs(readSTL.kitView(two,shoulders,'shoulders',1).mesh.center[0]-6)<1e-5)

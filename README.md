@@ -23,6 +23,18 @@ Open http://127.0.0.1:47831 for STL review, joint pins and parts sheets. Use Cod
 
 The full desktop setup also installs CadQuery in .cad to isolate its dependencies. The u1-cad MCP offers make_spacer and make_hinge. Both save STEP, STL and design.json under outputs/. The hinge is an unretained loose-pin prototype with no fasteners or motion stops. Setup tests STEP round trips and static interference. Check print tolerances, retention and full travel separately. For other designs the skill can write [CadQuery](https://cadquery.readthedocs.io/en/stable/quickstart.html) Python source and run it using .cad/bin/python.
 
+## Human and humanoid figures
+
+Use `$u1-design HUMANOID` for a printable figure. Requests for human and humanoid figures, anthropomorphic characters and action figures also select the [figure workflow](.agents/skills/u1-design/humanoid.md) by subject. This is a skill instruction for a model that has loaded the skill. The studio's GPU generator runs independently.
+
+> Use $u1-design HUMANOID to make a pilot from these two photos. Keep the flight suit and boots sculpted into the figure. Files only.
+
+The defaults include a 7-inch finished display, natural adult proportions, Blender sculpting, CAD swivel-hinges at the hips and shoulders, a 90° forward hip bend and a four-color U1 plate. Specify another size, style or pose in the same request. Fixed statues and busts use the sculpting guidance without the articulated kit. Roxy's local files are optional.
+
+For a disconnected desktop, copy [the offline ZIP](offline/u1-design-offline.zip) and extract it. Load the included skill folder in a compatible host or paste the standalone text into the local model's instructions. Use `HUMANOID` in the request. The bundle contains instructions only.
+
+After editing the shared figure guide or the offline skill outside its marked section, run `make offline-skill` to refresh the embedded guide, text, ZIP and checksums. Run `make test-skill` to check the files without rewriting them. This check also runs in `make test`.
+
 ## Upload reference photos
 
 In either mode, drop JPEG or PNG files into **Reference photos** or select multiple files. Each image can be up to 16 MB and 24 megapixels. Assign views, copy the instructions and paste them into Codex from this repository. In GPU mode choose **Use for Image to 3D** on one picture to use it for reconstruction.
@@ -153,6 +165,16 @@ Select a numbered marker or use the list to move, reclassify or delete it. Marke
 
 Add one STL per part in **Parts sheet**, set copies and select the up axis for each design. Keep Z preserves the supplied vertical orientation. Flat tries the six axis-aligned poses and picks the shortest fitting pose with a planar contact, breaking ties by contact area. Review the chosen orientation in 3D. Use a fixed axis for repeatability if layer strength or appearance matters.
 
-Choose gap and edge margin (defaults 5 mm and 8 mm), then Arrange plates. Numbered boxes correspond to file numbers. The planner uses the [U1 nominal build volume](https://www.snapmaker.com/en/snapmaker-u1/specs) and rectangular footprints, trying multiple orderings and quarter turns. It favors fewer plates, then more parts on the first. This heuristic does not guarantee optimal nesting. Limits are 300 instances per layout and 2.6 million triangles per exported plate.
+Select **Arrange plates**. The planner limits the entire layout to a centered 248 × 248 mm square (84.4% of the U1 bed) with at least 11 mm edge margins. The default 73 mm gap rounds up the [U1 profile clearance radius](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/resources/profiles/Snapmaker/machine/fdm_U1.json). This is a conservative spacing reference. Check the actual toolhead, supports and travel in the slicer. A yellow 70 mm square reserves the rear-right corner for a prime tower with an additional 8 mm model buffer. Change the square to fit the sliced tower and brim, or use zero for jobs without a tower. Place the actual tower in Orca. When two plates cannot fit the parts with these clearances the planner adds plates. A single oversized part needs reorientation or a design split.
+
+For the local Roxy project, `make roxy-plates` regenerates two alternative sets under `outputs/roxy` from the oriented overview STL, facet ranges and supplied kit scripts. Choose **Wide** for 73 mm spacing. **Two** provides two by-layer prints with reduced 28 mm spacing. Use only one set. Verify the four filament assignments and toolpaths after import. The generic STL sheet planner has no color information.
+
+Numbered boxes correspond to file numbers. The planner uses the [U1 nominal build volume](https://www.snapmaker.com/en/snapmaker-u1/specs) and rectangular footprints, trying multiple orderings and quarter turns. It favors fewer plates, then more parts on the first. This heuristic does not guarantee optimal nesting. Limits are 300 instances per layout and 2.6 million triangles per exported plate.
 
 Save each plate separately. Each STL holds unconnected shells with spacing preserved, without a frame or connecting sprues. Open as one assembly in Snapmaker Orca, avoid auto-arranging, and verify actual available area, first layers, supports, brims, purge space and nozzle clearance. Print by layer. Check any in-plane rotations against surface finish requirements. A full plate can amplify first-layer failures, so validate critical fits before printing batches. Run make test-ui for packing and STL checks.
+
+## Local Blender modeling
+
+For a Blender script without the desktop app, run `make setup` and then explicitly opt in with `make setup-blender`. This installs Blender 4.5's Python module and its dependencies under `vendor/roxy-blender`. The download is several hundred megabytes. The CAD environment stays separate. This workflow does not register an MCP server.
+
+Run a trusted local script with `make blender-script SCRIPT=path/to/file.py`. Scripts can create geometry, evaluate modifiers and save native Blender scenes. Only run scripts you trust, since they execute as your local user. Projects under `outputs/` stay local and are excluded from Git.
