@@ -1,0 +1,59 @@
+FROM docker.io/library/python:3.11-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    U1_ROOT=/app \
+    U1_OFFLINE=1 \
+    U1_POD_HOST=127.0.0.1 \
+    U1_POD_PORT=47832 \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        blender \
+        freecad \
+        cmake \
+        g++ \
+        git \
+        ca-certificates \
+        libgl1 \
+        libxrender1 \
+        libxi6 \
+        libxkbcommon0 \
+        nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp/llama.cpp
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git . \
+    && cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --config Release -j"$(nproc)" --target llama-server \
+    && install -m 0755 build/bin/llama-server /usr/local/bin/llama-server \
+    && rm -rf /tmp/llama.cpp
+
+WORKDIR /app
+COPY . /app
+
+RUN python -m pip install --upgrade pip \
+    && python -m pip install \
+        'cadquery>=2.5,<3' \
+        'mcp>=1.9,<2' \
+        starlette \
+        uvicorn \
+        manifold3d \
+        trimesh \
+        scipy \
+        networkx \
+        pillow \
+        python-multipart \
+    && python cad_tools.py --test \
+    && python pod/mcp_workspace.py --test \
+    && python pod/mcp_blender.py --test \
+    && python pod/mcp_freecad.py --test \
+    && python pod/mcp_orca.py --test \
+    && python pod/mcp_photo.py --test \
+    && cp -n /usr/local/lib/python3.11/lib-dynload/*.so /usr/lib/python3.11/lib-dynload/ \
+    && mkdir -p /app/inputs /app/outputs /models
+
+EXPOSE 47832 8080
+ENTRYPOINT ["/app/pod/entrypoint.sh"]

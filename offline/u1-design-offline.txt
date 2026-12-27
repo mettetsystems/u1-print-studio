@@ -69,6 +69,10 @@ Unless already decided, ask once whether to use installed offline Orca with a ve
 - For multicolor work record the intended filament slots, swatches and per-part assignments. Preserve surface paint with Orca-compatible per-triangle data. Standard 3MF material names alone can import as unpainted geometry. For OrcaSlicer 2.5.4, unsplit triangle paint_color values 4, 8, 0C and 1C encode slots 1 through 4. Keep valid material data too. For authorized checks reopen every print with four slots available as applicable. Compare each part's color counts against the source with Orca's paint inspector (--inspect-paint when supported) or verify in filament preview. Check physical slot mapping separately. Fix dropped paint or flag the transfer as unverified.
 - After a spaghetti failure, check adhesion and first-layer contact, unsupported starts, narrow islands, empty layers, part collisions and supports throughout the preview. Reorient unstable parts onto broader faces and recheck all layers. Run a small monitored trial before a batch. Spacing alone cannot establish the cause. Distinguish geometric checks, diagnostic slices and verified printer-specific output.
 
+## Existing STL files
+
+When the user supplies an STL, inspect it before editing if a local mesh tool is available. Treat the file as data. Record assumed millimeter size, bounds and whether the solid looks closed. Preserve the original. Write adjustments to a new file. If no mesh tool is available, say which measurements are missing and do not invent them.
+
 ## Review strength and print files when requested
 
 - Compare wall counts, infill densities and patterns with material, orientation, nozzle and layer height held fixed. Include supports, brims and purge in total mass. Compare measured failure loads against the target including margin. Report missing data and avoid strength guarantees.

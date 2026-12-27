@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {"name": "u1-cad", "command": ["python", "cad_tools.py"]},
+    {"name": "u1-workspace", "command": ["python", "pod/mcp_workspace.py"]},
+    {"name": "blender", "command": ["python", "pod/mcp_blender.py"]},
+    {"name": "freecad", "command": ["python", "pod/mcp_freecad.py"]},
+    {"name": "orca", "command": ["python", "pod/mcp_orca.py"]},
+    {"name": "u1-photo", "command": ["python", "pod/mcp_photo.py"]}
+  ]
+}

@@ -7,3 +7,10 @@ outputs/*
 !**/.gitkeep
 .text/
 .cad/
+.partcrafter/
+.vllm/
+pod/runtime.json
+.u1-frontier.json
+pod/sandbox.json
+pod/pod.generated.yaml
+u1-design-local-offline.tar

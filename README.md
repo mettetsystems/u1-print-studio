@@ -35,6 +35,36 @@ For a disconnected desktop, copy [the offline ZIP](offline/u1-design-offline.zip
 
 After editing the shared figure guide or the offline skill outside its marked section, run `make offline-skill` to refresh the embedded guide, text, ZIP and checksums. Run `make test-skill` to check the files without rewriting them. This check also runs in `make test`.
 
+## Disconnected local skill pod
+
+Use this path when the pod should sandbox the design skill, CAD tools and MCP servers. The model can be a locally hosted runtime or a frontier model. Files and tools stay in the pod. `make setup` and `make run` stay CPU-only. GPU reconstruction weights stay an explicit later mount.
+
+```bash
+make install
+make pod
+```
+
+`make install` runs the install wizard. It builds `localhost/u1-design-local:offline`, seeks local OpenAI-compatible endpoints such as Ollama, LM Studio, llama.cpp and vLLM, and asks whether to install the GPU components for text-to-image, image-to-3D, PartCrafter and vLLM when local VRAM is sufficient. Press Enter to accept the defaults. For an unattended run use `U1_INSTALL_YES=1 make install`. Set `U1_INSTALL_GPU=0` to skip the GPU questions. The image already contains the local skill, CadQuery, Blender, FreeCAD, the studio helpers and the MCP servers for CAD, workspace files, Blender, FreeCAD, Orca and photo reconstruction. The model does not download those tools at runtime.
+
+Open http://127.0.0.1:47832 after `make pod`. The pod is the sandbox for tools and files. `make pod` first checks for an RTX 5090 with at least 24 GB. If that GPU is present, it starts a local vLLM runtime with the on-disk `Qwen3-32B-Q4_K_M.gguf` file. If there is no suitable 5090, or the local runtime cannot start, it prompts for a frontier model API key and stores it in `.u1-frontier.json`, which Git ignores. A frontier model may receive the chat needed for the design. Project files stay in the pod. Finished files are written to the local `outputs/` folder. The app lists those files and offers individual downloads plus `Download all outputs`. Upload an existing STL in the app to inspect it and ask the skill for adjustments. The original stays in `inputs/`. Adjusted files are written under `outputs/` and can be downloaded. Run `make discover` to refresh the endpoint list. Stop the pod with `make pod-stop`. Export the image for another air-gapped machine with `make pod-save`.
+
+## Image, 3D and PartCrafter joints
+
+The skill chooses the modeling path from local GPU resources. If VRAM is insufficient, it uses the foundational model's code-to-3D ability and writes CadQuery, Blender or FreeCAD. If VRAM is sufficient and the GPU environments are installed, it uses Text to Image to 3D to Model: generate a reference image, reconstruct a mesh, split parts with PartCrafter, then cut printable joints.
+
+On this workstation the RTX 5090 plus RTX 2070 are sufficient. The 5090 runs image generation and PartCrafter. The 2070 runs mesh reconstruction. `make install` installs those GPU components on a capable machine. Until the install finishes, the skill stays on the code-to-3D path.
+
+```bash
+make install
+make image
+make pipeline
+make pod
+```
+
+`make setup` and `make run` stay CPU-only. The image generator runs as a loopback endpoint on port 47834. It prefers vLLM-Omni when that environment exists, wakes the model for a task, then sleeps or unloads it before the next stage. If vLLM is not installed, the endpoint uses the local FLUX loader and still unloads after each task. The app ships default chat and image system prompts that steer answers toward a later printable 3D model. After the GPU environments exist, `make pod` also starts the pipeline service on loopback port 47833 and the image endpoint. Use the pipeline form in the app. Review part seams, joint stock and clearances before printing.
+
+Slicing stays files-only unless a local Orca binary is already on disk. `make install` mounts that binary when it finds one. Photo reconstruction stays unavailable until TripoSR weights and code are mounted into the pod. Never submit a print from this workflow.
+
 ## Upload reference photos
 
 In either mode, drop JPEG or PNG files into **Reference photos** or select multiple files. Each image can be up to 16 MB and 24 megapixels. Assign views, copy the instructions and paste them into Codex from this repository. In GPU mode choose **Use for Image to 3D** on one picture to use it for reconstruction.

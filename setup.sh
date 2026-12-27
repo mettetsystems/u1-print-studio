@@ -2,8 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 nvidia-smi
-nvcc --version
-python3.11 -m venv .venv
+nvcc --version || echo 'nvcc is optional when PyTorch wheels already include CUDA.'
+PYTHON="$(bash python311.sh)"
+"$PYTHON" -m venv .venv
 source .venv/bin/activate
 python -m pip install -U pip wheel 'setuptools<81' ninja packaging
 python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128

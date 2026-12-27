@@ -1,0 +1,14 @@
+.git
+.cad
+.venv
+.text
+vendor
+models
+inputs/*
+outputs/*
+!inputs/.gitkeep
+!outputs/.gitkeep
+**/__pycache__
+pod/runtime.json
+pod/pod.generated.yaml
+offline/*.zip
