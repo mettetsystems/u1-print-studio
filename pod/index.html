@@ -88,6 +88,7 @@ const pipelineImage = document.getElementById('pipelineImage');
 const downloads = document.getElementById('downloads');
 const stlReport = document.getElementById('stlReport');
 let uploadedStl = '';
+let jobId = localStorage.getItem('u1JobId') || '';
 async function refresh() {
   const response = await fetch('/api/status');
   const data = await response.json();
@@ -138,9 +139,13 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
   if (uploadedStl) {
     prompt += `\n\nUse the existing STL at ${uploadedStl}. Inspect it first, keep the original, and write adjustments under outputs/.`;
   }
-  const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt})});
+  const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId || undefined})});
   const data = await response.json();
-  reply.textContent = data.reply || data.error || JSON.stringify(data, null, 2);
+  if (data.job_id) {
+    jobId = data.job_id;
+    localStorage.setItem('u1JobId', jobId);
+  }
+  reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
   refresh();
 });
 document.getElementById('pipeline').addEventListener('submit', async (event) => {

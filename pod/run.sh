@@ -28,6 +28,11 @@ if frontier.is_file() and "mountPath: /app/.u1-frontier.json" not in text:
 if sandbox.is_file() and "mountPath: /app/pod/sandbox.json" not in text:
     extra_vols.append(f"        - name: sandbox\n          hostPath:\n            path: {sandbox}\n            type: File")
     extra_mounts.append("        - name: sandbox\n          mountPath: /app/pod/sandbox.json")
+data = root / "data"
+data.mkdir(parents=True, exist_ok=True)
+if "mountPath: /app/data" not in text:
+    extra_vols.append(f"        - name: data\n          hostPath:\n            path: {data}\n            type: DirectoryOrCreate")
+    extra_mounts.append("        - name: data\n          mountPath: /app/data")
 if extra_mounts:
     text = text.replace("    volumeMounts:\n", "    volumeMounts:\n" + "\n".join(extra_mounts) + "\n", 1)
     text = text.replace("  volumes:\n", "  volumes:\n" + "\n".join(extra_vols) + "\n", 1)

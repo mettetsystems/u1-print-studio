@@ -10,7 +10,8 @@ from starlette.routing import Route
 from starlette.datastructures import UploadFile
 import uvicorn
 
-from agent import chat, list_mcp_tools, skill_text
+from agent import list_mcp_tools, skill_text
+from graph import run_job
 from discover import discover, save
 from files import UPLOAD_LIMIT, list_downloads, list_inputs, safe_download, safe_upload_name
 
@@ -114,7 +115,7 @@ async def complete(request: Request):
     if not messages:
         return JSONResponse({"error": "Send a prompt"}, 422)
     try:
-        result = await chat(messages)
+        result = await run_job(messages, job_id=payload.get("job_id"), prompt=payload.get("prompt"))
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     return JSONResponse(result)

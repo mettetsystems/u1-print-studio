@@ -46,6 +46,8 @@ RUN python -m pip install --upgrade pip \
         networkx \
         pillow \
         python-multipart \
+        'langgraph>=0.2' \
+        langgraph-checkpoint-sqlite \
     && python cad_tools.py --test \
     && python pod/mcp_workspace.py --test \
     && python pod/mcp_blender.py --test \
@@ -53,7 +55,7 @@ RUN python -m pip install --upgrade pip \
     && python pod/mcp_orca.py --test \
     && python pod/mcp_photo.py --test \
     && cp -n /usr/local/lib/python3.11/lib-dynload/*.so /usr/lib/python3.11/lib-dynload/ \
-    && mkdir -p /app/inputs /app/outputs /models
+    && mkdir -p /app/inputs /app/outputs /app/data /models
 
 EXPOSE 47832 8080
 ENTRYPOINT ["/app/pod/entrypoint.sh"]

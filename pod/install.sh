@@ -129,10 +129,12 @@ runtime_path.write_text(json.dumps(report, indent=2) + "\n")
 volumes = [
     f"        - name: inputs\n          hostPath:\n            path: {root}/inputs\n            type: DirectoryOrCreate",
     f"        - name: outputs\n          hostPath:\n            path: {root}/outputs\n            type: DirectoryOrCreate",
+    f"        - name: data\n          hostPath:\n            path: {root}/data\n            type: DirectoryOrCreate",
 ]
 mounts = [
     "        - name: inputs\n          mountPath: /app/inputs",
     "        - name: outputs\n          mountPath: /app/outputs",
+    "        - name: data\n          mountPath: /app/data",
 ]
 if gguf:
     volumes.append(

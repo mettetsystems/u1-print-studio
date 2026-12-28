@@ -9,6 +9,8 @@ outputs/*
 .cad/
 .partcrafter/
 .vllm/
+data/*
+!data/.gitkeep
 pod/runtime.json
 .u1-frontier.json
 pod/sandbox.json

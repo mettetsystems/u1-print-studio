@@ -5,6 +5,14 @@ description: Design printable Snapmaker U1 models on a disconnected local pod. U
 
 Work from the U1 Print Studio project root inside this pod. Keep output local. Never submit a print. Record units, critical dimensions, intended motion and load direction. Ask for missing mating dimensions before claiming fit.
 
+## Project memory
+
+- Read the current job memory before modeling. It stores requirements, exact dimensions, accepted assumptions, the modeling path, tool results, generated files, rejected options and open questions.
+- Prefer exact stored dimensions, filenames and joint types over a loose summary.
+- After a decision, tool result or new file, write the fact back to memory. Forget a fact only when the user replaces it.
+- Ask only for critical dimensions that memory still lacks. Do not ask the user to restate stored values.
+- Memory stays in the local SQLite database. Do not store secrets, API keys or files outside the project.
+
 ## Pod sandbox
 
 - This pod is the sandbox. Files, CAD tools, MCP servers, renders and outputs stay inside it.
@@ -17,6 +25,10 @@ Work from the U1 Print Studio project root inside this pod. Keep output local. N
 ## Human and humanoid trigger
 
 For `HUMANOID` or a request to create or revise a printable human, humanoid, anthropomorphic character or human-shaped action figure, read `.agents/skills/u1-design/humanoid.md` before asking questions or choosing tools. Recognize these subjects in supplied references too. Keep the workflow active for edits to that figure. Apply it only to the character in a mixed kit. Incidental people, isolated mechanical parts, plate layout and slicer questions do not trigger a character build.
+
+## Job graph
+
+The local LangGraph controller owns the job stages: prepare, route, ask, code-3d or text-image-3d, inspect, done or failed. Resume from the last checkpoint for the current job id. Keep exact facts in SQLite memory. Use the graph stage and route instead of restarting a kit or arm from the beginning after a failure.
 
 ## Choose the modeling path
 
@@ -85,6 +97,10 @@ For G-code inspection or editing, use the workspace G-code inspector on plain te
 - After a spaghetti failure, check adhesion and first-layer contact, unsupported starts, narrow islands, empty layers, part collisions and supports throughout the preview. Reorient unstable parts onto broader faces and recheck all layers. Run a small monitored trial before a batch. Spacing alone cannot establish the cause. Distinguish geometric checks, diagnostic slices and verified printer-specific output.
 
 Retain individual STLs. Avoid sprues unless requested. Verify toolpaths in Orca when authorized.
+
+## Memory tools
+
+Use `memory_read`, `memory_search`, `memory_write` and `memory_forget` for the current job. Read or search before asking for a dimension that may already be stored. Write exact values for sizes, filenames and joint types.
 
 ## Deliver
 

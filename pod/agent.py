@@ -9,6 +9,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from discover import discover
+from memory import extract_facts, open_store, record_facts, record_tool
 
 ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 SKILL = ROOT / ".agents/skills/u1-design-local/SKILL.md"
@@ -119,7 +120,108 @@ def openai_tools(inventory):
 
 def original_tool_name(inventory, name):
     lookup = {openai_name(tool["name"]): tool["name"] for server in inventory for tool in server["tools"]}
+    lookup.update({
+        "memory_read": "memory__read",
+        "memory_write": "memory__write",
+        "memory_search": "memory__search",
+        "memory_forget": "memory__forget",
+    })
     return lookup.get(name, name)
+
+
+MEMORY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_read",
+            "description": "Read the current job memory summary.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_search",
+            "description": "Search the current job memory for a dimension, file, joint or decision.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_write",
+            "description": "Write one exact fact to the current job memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
+                    "exact": {"type": "boolean"},
+                },
+                "required": ["kind", "key", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_forget",
+            "description": "Forget a replaced fact in the current job memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {"key": {"type": "string"}, "id": {"type": "integer"}},
+            },
+        },
+    },
+]
+
+
+def call_memory(store, job_id, name, arguments):
+    arguments = arguments or {}
+    if name == "memory__read":
+        return {"job_id": job_id, "summary": store.summary(job_id), "records": store.read(job_id)}
+    if name == "memory__search":
+        return {"job_id": job_id, "records": store.search(job_id, arguments.get("query", ""))}
+    if name == "memory__write":
+        memory_id = store.write(
+            job_id,
+            arguments.get("kind", "note"),
+            arguments.get("key", "note"),
+            arguments.get("value", ""),
+            exact=arguments.get("exact", True),
+        )
+        return {"job_id": job_id, "id": memory_id}
+    if name == "memory__forget":
+        count = store.forget(job_id, key=arguments.get("key"), memory_id=arguments.get("id"))
+        return {"job_id": job_id, "forgotten": count}
+    raise ValueError("Unknown memory tool")
+
+
+def latest_user_text(messages):
+    for item in reversed(messages):
+        if item.get("role") == "user":
+            return str(item.get("content") or "")
+    return ""
+
+
+def build_system(endpoint, inventory, store, job_id, query):
+    sys.path.insert(0, str(ROOT))
+    from prompts import chat_system
+    safe_endpoint = {k: v for k, v in dict(endpoint).items() if k != "api_key"}
+    return chat_system(skill_text()) + "\n\n# Local inventory\n" + json.dumps({
+        "model": safe_endpoint,
+        "mcp": [{"name": s["name"], "ok": s["ok"], "tools": [t["tool"] for t in s["tools"]]} for s in inventory],
+        "route": pipeline_route(),
+        "sandbox": "pod",
+        "offline": not bool(endpoint.get("remote") or endpoint.get("label") == "frontier"),
+        "stl_inputs": sorted(str(p.relative_to(ROOT)) for p in (ROOT / "inputs").glob("*.stl")),
+        "job_id": job_id,
+    }, indent=2) + "\n\n# Job memory\n" + store.summary(job_id, query=query)
 
 
 def post_chat(endpoint, payload):
@@ -153,26 +255,24 @@ def parse_fallback(text):
     return None
 
 
-async def chat(messages, endpoint=None):
+async def chat(messages, endpoint=None, job_id=None):
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
         raise RuntimeError("No local model endpoint is reachable. Start a local server, then run make discover.")
+    store = open_store()
+    title = latest_user_text(messages)[:80]
+    job_id = store.create_job(title=title, job_id=job_id)
+    for item in messages:
+        if item.get("role") == "user":
+            record_facts(store, job_id, extract_facts(item.get("content"), source="user"))
     inventory = await list_mcp_tools()
-    tools = openai_tools(inventory)
-    sys.path.insert(0, str(ROOT))
-    from prompts import chat_system
-    system = chat_system(skill_text()) + "\n\n# Local inventory\n" + json.dumps({
-        "model": endpoint,
-        "mcp": [{"name": s["name"], "ok": s["ok"], "tools": [t["tool"] for t in s["tools"]]} for s in inventory],
-        "route": pipeline_route(),
-        "sandbox": "pod",
-        "offline": not bool(endpoint.get("remote") or endpoint.get("label") == "frontier"),
-        "stl_inputs": sorted(str(p.relative_to(ROOT)) for p in (ROOT / "inputs").glob("*.stl")),
-    }, indent=2)
-    history = [{"role": "system", "content": system}] + list(messages)
+    tools = openai_tools(inventory) + MEMORY_TOOLS
+    query = latest_user_text(messages)
+    history = [{"role": "system", "content": build_system(endpoint, inventory, store, job_id, query)}] + list(messages)
     transcript = []
     use_tools = True
     for _ in range(MAX_TURNS):
+        history[0]["content"] = build_system(endpoint, inventory, store, job_id, query)
         payload = {
             "model": endpoint.get("model") or "local",
             "messages": history,
@@ -205,9 +305,11 @@ async def chat(messages, endpoint=None):
                                  "arguments": json.dumps(fallback.get("arguments") or {})},
                 }]
             elif fallback and "final" in fallback:
-                return {"reply": fallback["final"], "transcript": transcript, "model": endpoint}
+                record_facts(store, job_id, extract_facts(fallback["final"], source="assistant"))
+                return {"reply": fallback["final"], "transcript": transcript, "model": endpoint, "job_id": job_id}
             else:
-                return {"reply": content, "transcript": transcript, "model": endpoint}
+                record_facts(store, job_id, extract_facts(content, source="assistant"))
+                return {"reply": content, "transcript": transcript, "model": endpoint, "job_id": job_id}
         history.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
         for call in tool_calls:
             original = call.get("function", {}).get("name", "")
@@ -215,17 +317,23 @@ async def chat(messages, endpoint=None):
             args_raw = call.get("function", {}).get("arguments") or "{}"
             arguments = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
             try:
-                result = await call_mcp(qualified, arguments)
+                if qualified.startswith("memory__"):
+                    result = call_memory(store, job_id, qualified, arguments)
+                else:
+                    result = await call_mcp(qualified, arguments)
             except Exception as exc:
                 result = {"error": str(exc)[:1000]}
+            if not qualified.startswith("memory__"):
+                record_tool(store, job_id, qualified, arguments, result)
             transcript.append({"tool": qualified, "arguments": arguments, "result": result})
             history.append({
                 "role": "tool",
                 "tool_call_id": call.get("id", qualified),
                 "content": json.dumps(result)[:8000],
             })
-    return {"reply": "Stopped after the local turn limit. Partial tool results are attached.",
-            "transcript": transcript, "model": endpoint}
+    reply = "Stopped after the local turn limit. Partial tool results are attached."
+    record_facts(store, job_id, extract_facts(reply, source="assistant"))
+    return {"reply": reply, "transcript": transcript, "model": endpoint, "job_id": job_id}
 
 
 def chat_sync(messages, endpoint=None):
