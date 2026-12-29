@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 export U1_PORT ?= 47831
 export ORCA_BIN
-.PHONY: help setup run setup-gpu run-gpu setup-image setup-text setup-python setup-partcrafter setup-vllm image pipeline test test-ui test-cad test-gpu test-mcp test-pipeline register-cad register-gpu register-freecad register-blender register-orca mcp-list install discover pod pod-stop test-pod pod-save
+.PHONY: help setup run setup-gpu run-gpu setup-image setup-text setup-python setup-partcrafter setup-vllm image pipeline gpu-coord test test-ui test-cad test-gpu test-mcp test-pipeline register-cad register-gpu register-freecad register-blender register-orca mcp-list install discover pod pod-dev pod-build pod-stop test-pod pod-save
 
 help: ## List project commands
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-18s %s\n", $$1, $$2}' Makefile
@@ -24,6 +24,9 @@ run-gpu: ## Start GPU studio
 setup-image: ## Install only the GPU image-to-3D environment
 	bash setup.sh
 
+setup-trellis: ## Install TRELLIS.2-4B as a second image-to-3D option
+	bash setup-trellis.sh
+
 setup-text: ## Install only the text-to-image environment
 	bash setup-text.sh
 
@@ -38,6 +41,9 @@ image: ## Start the local image endpoint that loads and offloads between tasks
 
 pipeline: ## Start the local image to 3D to joints pipeline service
 	python3 pipeline_service.py
+
+gpu-coord: ## Start the loopback GPU coordinator for Qwen, Flux and PartCrafter
+	python3 gpu_coord.py
 
 .PHONY: offline-skill test-skill roxy-plates
 roxy-plates: ## Rebuild wide and two-print Orca plates from local Roxy exports
@@ -54,6 +60,7 @@ test: test-ui test-cad test-skill test-pod test-pipeline ## Run local tests with
 test-ui: ## Test viewer and parts planner
 	node viewer.test.js
 	node sheet.test.js
+	node pod/markup.test.js
 
 test-cad: ## Test CPU studio, geometry and STEP exports
 	.cad/bin/python -m unittest test_local
@@ -92,6 +99,15 @@ discover: ## Probe local OpenAI-compatible model endpoints
 
 pod: ## Start the disconnected local skill pod
 	bash pod/run.sh
+
+pod-dev: ## Start the pod with smaller developer models that fit beside a rebuild
+	U1_DEV=1 bash pod/run.sh
+
+pod-build: ## Rebuild the pod image after stopping local GPU models
+	bash pod/stop.sh
+	-pkill -f 'llama serve' >/dev/null 2>&1 || true
+	-pkill -f 'python3 image_service.py' >/dev/null 2>&1 || true
+	podman build -t localhost/u1-design-local:offline -f pod/Containerfile .
 
 pod-stop: ## Stop the local skill pod
 	bash pod/stop.sh

@@ -11,6 +11,7 @@ CHAT_SYSTEM = """You are the local U1 design assistant. Optimize every answer fo
 - Write new decisions, dimensions, files, rejections and open questions back to memory.
 - Do not invent hidden dimensions. Ask only for critical dimensions that memory still lacks.
 - If the user supplies an existing STL, inspect it first, keep the original, and write adjustments to a new file under outputs/.
+- For the image path, collaborate on the Flux draft: make a best-guess brief, wait for the user to review the image, revise from their feedback, and only continue to TripoSR and PartCrafter after they approve.
 - Keep files local. Never submit a print.
 """
 

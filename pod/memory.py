@@ -10,7 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
+def project_root():
+    return Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
+
+
+ROOT = project_root()
 DEFAULT_DB = ROOT / "data" / "u1-memory.sqlite"
 KINDS = (
     "requirement",
@@ -23,6 +27,7 @@ KINDS = (
     "question",
     "decision",
     "note",
+    "markup",
 )
 SECRET_RE = re.compile(
     r"(api[_-]?key|authorization|bearer\s+[a-z0-9._\-]+|sk-[a-z0-9]{8,}|password\s*[:=]|secret\s*[:=])",
@@ -60,10 +65,11 @@ def safe_text(text, limit=1200):
 
 def project_file(path):
     raw = Path(str(path))
-    target = raw if raw.is_absolute() else (ROOT / raw)
+    root = project_root()
+    target = raw if raw.is_absolute() else (root / raw)
     try:
         resolved = target.resolve()
-        rel = resolved.relative_to(ROOT)
+        rel = resolved.relative_to(root)
     except (OSError, ValueError):
         return None
     if not rel.parts or rel.parts[0] not in {"inputs", "outputs"}:
@@ -128,6 +134,27 @@ class MemoryStore:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
+
+    def list_jobs(self, limit=50):
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def rename_job(self, job_id, title):
+        if not self.get_job(job_id):
+            raise ValueError("Unknown project")
+        clean = safe_text(title, 200)
+        if not clean:
+            raise ValueError("Project name is required")
+        with _LOCK, self.connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET title = ?, updated_at = ? WHERE id = ?",
+                (clean, utcnow(), job_id),
+            )
+        return self.get_job(job_id)
 
     def touch(self, job_id):
         with _LOCK, self.connect() as conn:

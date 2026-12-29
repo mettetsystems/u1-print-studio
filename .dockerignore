@@ -1,6 +1,10 @@
 .git
 .cad
 .venv
+.vllm
+.partcrafter
+.trellis
+.cuda-shim
 .text
 vendor
 models

@@ -4,7 +4,9 @@ cd "$(dirname "$0")"
 export PIP_DEFAULT_TIMEOUT="${PIP_DEFAULT_TIMEOUT:-120}"
 export PIP_RETRIES="${PIP_RETRIES:-10}"
 nvidia-smi
-nvcc --version || echo 'nvcc is optional when PyTorch wheels already include CUDA.'
+# torchmcubes needs nvcc even though the PyTorch wheels already include CUDA.
+source ./cuda-env.sh
+nvcc --version
 PYTHON="$(bash python311.sh)"
 "$PYTHON" -m venv .venv
 source .venv/bin/activate

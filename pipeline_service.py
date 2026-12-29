@@ -7,16 +7,81 @@ from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from mini_pipeline import run_pipeline, status
+from mini_pipeline import draft_reference, finish_pipeline, run_pipeline, status
+from pathlib import Path as _Path
+
+JOBS_PATH = _Path(__file__).resolve().parent / "data" / "u1-pipeline-jobs.json"
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("U1_PIPELINE_PORT", "47833"))
 ROOT = Path(__file__).resolve().parent
 pool = ThreadPoolExecutor(max_workers=1)
-jobs = {}
+def load_jobs():
+    if JOBS_PATH.is_file():
+        try:
+            return json.loads(JOBS_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+    return {}
 
 
-def run_job(key, spec):
+def save_jobs():
+    JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    JOBS_PATH.write_text(json.dumps(jobs, indent=2) + "\n", encoding="utf-8")
+
+
+jobs = load_jobs()
+
+
+def run_draft(key, spec):
+    jobs[key]["state"] = "drafting"
+    try:
+        brief = spec.get("brief") or spec.get("prompt") or ""
+        seed = int(spec.get("seed") or 42)
+        report = draft_reference(
+            brief,
+            seed=seed,
+            lora=spec.get("lora") or "",
+            lora_scale=spec.get("lora_scale", 1.0),
+            lora_trigger=spec.get("lora_trigger") or "",
+            job_id=spec.get("job_id") or "",
+            image=spec.get("image") or spec.get("source_image") or "",
+            strength=spec.get("strength", 0.62),
+        )
+        jobs[key].update(state="awaiting_approval", report=report, brief=brief, seed=seed, error="")
+        save_jobs()
+    except Exception as exc:
+        jobs[key].update(state="failed", error=str(exc)[:600])
+        save_jobs()
+
+
+def run_finish(key, spec):
+    jobs[key]["state"] = "running"
+    save_jobs()
+    try:
+        report = dict(jobs[key].get("report") or {})
+        image = spec.get("image")
+        if image:
+            path = Path(image)
+            if not path.is_absolute():
+                path = ROOT / image
+            report.setdefault("stages", {}).setdefault("image", {})["file"] = str(path)
+        report = finish_pipeline(
+            report,
+            longest_mm=float(spec.get("longest_mm", 100)),
+            resolution=int(spec.get("resolution", 256)),
+            num_parts=int(spec.get("num_parts", 3)),
+            joint=spec.get("joint", "ball"),
+            recon_backend=spec.get("recon_backend") or spec.get("recon") or "triposr",
+        )
+        jobs[key].update(state="done", report=report, error="")
+        save_jobs()
+    except Exception as exc:
+        jobs[key].update(state="failed", error=str(exc)[:600])
+        save_jobs()
+
+
+def run_full(key, spec):
     jobs[key]["state"] = "running"
     try:
         report = run_pipeline(
@@ -26,6 +91,7 @@ def run_job(key, spec):
             num_parts=int(spec.get("num_parts", 3)),
             joint=spec.get("joint", "ball"),
             filename=spec.get("filename", ""),
+            job_id=spec.get("job_id") or "",
         )
         jobs[key].update(state="done", report=report)
     except Exception as exc:
@@ -42,16 +108,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _job(self, key):
+        data = jobs.get(key)
+        if not data:
+            self._send({"error": "Unknown job"}, 404)
+            return None
+        return data
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/status":
             self._send(status())
             return
         if path.startswith("/jobs/"):
-            key = path.split("/")[2]
-            data = jobs.get(key)
-            if not data:
-                self._send({"error": "Unknown job"}, 404)
+            parts = path.split("/")
+            key = parts[2]
+            data = self._job(key)
+            if data is None:
                 return
             if path.endswith("/image") and data.get("report"):
                 image = Path(data["report"]["stages"]["image"]["file"])
@@ -75,18 +148,56 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "Not found"}, 404)
 
     def do_POST(self):
-        if urlparse(self.path).path != "/jobs":
-            self._send({"error": "Not found"}, 404)
-            return
+        path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         spec = json.loads(self.rfile.read(length) or b"{}")
-        if not spec.get("prompt") and not spec.get("filename"):
-            self._send({"error": "Send a prompt or an inputs/ filename"}, 422)
+        if path == "/jobs":
+            if not spec.get("prompt") and not spec.get("brief") and not spec.get("filename"):
+                self._send({"error": "Send a prompt or an inputs/ filename"}, 422)
+                return
+            key = uuid4().hex
+            jobs[key] = {"id": key, "state": "queued", "spec": spec}
+            save_jobs()
+            if spec.get("filename"):
+                pool.submit(run_full, key, spec)
+            else:
+                pool.submit(run_draft, key, spec)
+            self._send({"id": key, "state": "queued"}, 202)
             return
-        key = uuid4().hex
-        jobs[key] = {"state": "queued"}
-        pool.submit(run_job, key, spec)
-        self._send({"id": key}, 202)
+        if path.startswith("/jobs/") and path.endswith("/redraft"):
+            key = path.split("/")[2]
+            data = self._job(key)
+            if data is None:
+                return
+            if data.get("state") not in {"awaiting_approval", "failed"}:
+                self._send({"error": "Wait for the current Flux draft before redrafting"}, 409)
+                return
+            brief = spec.get("brief") or spec.get("prompt") or data.get("brief") or ""
+            seed = int(data.get("seed") or 42) + 1
+            next_spec = {**(data.get("spec") or {}), **spec, "brief": brief, "prompt": brief, "seed": seed}
+            if not spec.get("image"):
+                next_spec["image"] = ""
+                next_spec["source_image"] = ""
+            data.update(state="queued", brief=brief, seed=seed, spec=next_spec)
+            save_jobs()
+            pool.submit(run_draft, key, next_spec)
+            self._send({"id": key, "state": "queued"})
+            return
+        if path.startswith("/jobs/") and path.endswith("/approve"):
+            key = path.split("/")[2]
+            data = self._job(key)
+            if data is None:
+                return
+            if data.get("state") != "awaiting_approval":
+                self._send({"error": "Approve a finished Flux draft"}, 409)
+                return
+            spec = {**(data.get("spec") or {}), **spec}
+            data["state"] = "queued"
+            save_jobs()
+            pool.submit(run_finish, key, spec)
+            self._send({"id": key, "state": "queued"})
+            return
+        self._send({"error": "Not found"}, 404)
 
     def log_message(self, *_args):
         return

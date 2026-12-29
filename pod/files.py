@@ -2,19 +2,23 @@
 import os
 from pathlib import Path
 
-ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 DOWNLOAD_ROOTS = ("outputs", "inputs")
 UPLOAD_LIMIT = 128 * 1024 * 1024
 
 
+def project_root():
+    return Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
+
+
 def list_inputs():
-    folder = ROOT / "inputs"
+    root = project_root()
+    folder = root / "inputs"
     if not folder.is_dir():
         return []
     files = []
     for path in sorted(folder.iterdir()):
         if path.is_file() and path.suffix.lower() == ".stl":
-            files.append({"path": str(path.relative_to(ROOT)), "bytes": path.stat().st_size})
+            files.append({"path": str(path.relative_to(root)), "bytes": path.stat().st_size})
     return files
 
 
@@ -32,8 +36,9 @@ def safe_download(rel):
     raw = Path(rel)
     if raw.is_absolute() or ".." in raw.parts:
         raise ValueError("Invalid download path")
-    target = (ROOT / raw).resolve()
-    allowed = [(ROOT / name).resolve() for name in DOWNLOAD_ROOTS]
+    root = project_root()
+    target = (root / raw).resolve()
+    allowed = [(root / name).resolve() for name in DOWNLOAD_ROOTS]
     if not any(target == base or base in target.parents for base in allowed):
         raise ValueError("Downloads are limited to inputs/ and outputs/")
     if not target.is_file():
@@ -41,17 +46,41 @@ def safe_download(rel):
     return target
 
 
-def list_downloads():
+def _download_item(path):
+    rel = str(path.relative_to(project_root()))
+    return {
+        "path": rel,
+        "bytes": path.stat().st_size,
+        "url": "/download/" + rel,
+    }
+
+
+def list_downloads(job_id=None):
+    if not job_id:
+        return []
+    from artifacts import ensure_project_outputs, project_recorded_files
+    folder = ensure_project_outputs(job_id)
+    root = project_root()
     files = []
-    for name in DOWNLOAD_ROOTS:
-        folder = ROOT / name
-        if not folder.is_dir():
-            continue
+    seen = set()
+
+    def add(path):
+        if not path.is_file() or path.name == ".gitkeep":
+            return
+        try:
+            rel = str(path.resolve().relative_to(root))
+        except ValueError:
+            return
+        if rel in seen:
+            return
+        if not (rel.startswith("outputs/") or rel.startswith("inputs/")):
+            return
+        seen.add(rel)
+        files.append(_download_item(path))
+
+    if folder.is_dir():
         for path in sorted(folder.rglob("*")):
-            if path.is_file() and path.name != ".gitkeep":
-                files.append({
-                    "path": str(path.relative_to(ROOT)),
-                    "bytes": path.stat().st_size,
-                    "url": "/download/" + str(path.relative_to(ROOT)),
-                })
+            add(path)
+    for rel in project_recorded_files(job_id):
+        add(root / rel)
     return files

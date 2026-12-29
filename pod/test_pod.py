@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,13 +70,19 @@ class Tests(unittest.TestCase):
         self.assertTrue((ROOT / "setup-gpu-stack.sh").is_file())
         boot = (ROOT / "pod/model_boot.py").read_text(encoding="utf-8")
         self.assertIn("Qwen3-32B-Q4_K_M", boot)
+        self.assertIn("Qwen2.5-7B-Instruct", boot)
         self.assertIn("Frontier API key", boot)
         run = (ROOT / "pod/run.sh").read_text(encoding="utf-8")
         self.assertIn("model_boot.py", run)
         self.assertIn("sandbox", run)
+        self.assertIn("U1_DEV", run)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("pod-dev", makefile)
+        self.assertIn("pod-build", makefile)
+        self.assertTrue((ROOT / "u1_dev.py").is_file())
         app = (ROOT / "pod/app.py").read_text(encoding="utf-8")
         self.assertIn("/download.zip", app)
-        self.assertIn("Download all outputs", (ROOT / "pod/index.html").read_text(encoding="utf-8"))
+        self.assertIn("Download project outputs", (ROOT / "pod/index.html").read_text(encoding="utf-8"))
         self.assertIn("inspect_stl", skill)
         self.assertIn("/api/upload", app)
         self.assertTrue((ROOT / "inspect_stl.py").is_file())
@@ -85,6 +92,40 @@ class Tests(unittest.TestCase):
         self.assertTrue((ROOT / "pod/graph.py").is_file())
         self.assertIn("Job graph", skill)
         self.assertIn("langgraph", (ROOT / "pod/Containerfile").read_text(encoding="utf-8"))
+        self.assertIn("Viewer markup", skill)
+        self.assertTrue((ROOT / "pod/markup.py").is_file())
+        self.assertIn("/api/markup", app)
+        self.assertIn("/api/projects", app)
+        html = (ROOT / "pod/index.html").read_text(encoding="utf-8")
+        self.assertIn("Create project", html)
+        self.assertIn("projectPickHeader", html)
+        self.assertIn("Choose project", html)
+        self.assertIn("pipelinePickHeader", html)
+        self.assertIn("Pull parts into Agentic CAD", html)
+        self.assertIn("Approve selected image and continue to 3D", html)
+        self.assertIn("Feedback for the agent", html)
+        self.assertIn("No image selected", html)
+        self.assertIn("draft_chosen", app)
+        self.assertIn("draftGallery", html)
+        self.assertIn("Flux LoRA", html)
+        self.assertIn("Design request", html)
+        self.assertIn("refine a part from the Image", html)
+        self.assertIn("chat.hidden = !allowed", html)
+        self.assertIn("/api/loras", app)
+        self.assertIn("/lora", app)
+        self.assertIn("TRELLIS.2-4B", html)
+        self.assertIn("pipelineStatusCard", html)
+        self.assertIn("pipelinePane", html)
+        self.assertIn("conversationLog", html)
+        self.assertIn("GPU coordinator", skill)
+        self.assertTrue((ROOT / "gpu_coord.py").is_file())
+        self.assertIn("gpu_coord.py", run)
+        self.assertIn("/recon", app)
+        self.assertIn("/pipeline", app)
+        self.assertIn("/handoff", app)
+        self.assertTrue((ROOT / "pod/artifacts.py").is_file())
+        self.assertIn("job artifacts", skill)
+        self.assertIn("Flux LoRA", skill)
 
     def test_inspect_and_adjust_stl(self):
         import trimesh
@@ -118,6 +159,9 @@ class Tests(unittest.TestCase):
             job_a = store.create_job("spacer")
             job_b = store.create_job("hinge")
             self.assertTrue(store.get_job(job_a))
+            listed = {item["id"]: item["title"] for item in store.list_jobs()}
+            self.assertEqual(listed[job_a], "spacer")
+            self.assertEqual(store.rename_job(job_b, "hinge kit")["title"], "hinge kit")
             record_facts(store, job_a, extract_facts("Make a spacer 24 mm across with a 6 mm bore."))
             summary = store.summary(job_a, query="spacer")
             self.assertIn("24 mm", summary)
@@ -134,6 +178,22 @@ class Tests(unittest.TestCase):
             self.assertFalse(any(row["key"] == "latest_request" for row in restarted.read(job_a)))
             self.assertIsNone(restarted.write(job_a, "note", "token", "api_key=abcd"))
             self.assertIsNone(restarted.write(job_a, "file", "secret", "/etc/passwd"))
+
+    def test_design_request_is_cad_or_part_refinement(self):
+        from artifacts import design_request_allowed, record_parts, set_pipeline
+        from memory import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "u1-memory.sqlite"
+            artifacts = Path(tmp) / "artifacts"
+            with patch.dict(os.environ, {"U1_MEMORY_DB": str(db), "U1_ARTIFACT_DIR": str(artifacts)}):
+                store = MemoryStore(db)
+                job_id = store.create_job("owl")
+                set_pipeline(job_id, "code-3d")
+                self.assertTrue(design_request_allowed(job_id))
+                set_pipeline(job_id, "text-image-3d")
+                self.assertFalse(design_request_allowed(job_id))
+                record_parts(job_id, ["outputs/owl-part.stl"])
+                self.assertTrue(design_request_allowed(job_id))
 
     def test_graph_routes_checkpoints_and_resumes(self):
         import asyncio
@@ -177,6 +237,112 @@ class Tests(unittest.TestCase):
             summary = second.summary(job_id, query="Continue the same spacer.")
             self.assertIn("24 mm", summary)
             self.assertIn(job_id, summary)
+
+    def test_markup_tags_stay_local_and_preview(self):
+        import trimesh
+        from markup import apply_preview, get_job, save_item
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "outputs").mkdir()
+            (root / "data").mkdir()
+            source = root / "inputs" / "cog.stl"
+            trimesh.creation.box(extents=[10, 10, 4]).export(str(source))
+            with patch.dict(os.environ, {
+                "U1_ROOT": str(root),
+                "U1_MARKUP_PATH": str(root / "data" / "u1-markup.json"),
+                "U1_MEMORY_DB": str(root / "data" / "u1-memory.sqlite"),
+            }):
+                job = save_item("job1", {
+                    "file": "inputs/cog.stl",
+                    "tag": "cog",
+                    "note": "Make this part 20% larger",
+                    "hit_mm": [1, 2, 3],
+                    "scale": 1.2,
+                })
+                self.assertEqual(job["items"][0]["tag"], "cog")
+                preview = apply_preview("job1", job["items"][0]["id"])
+                self.assertTrue((root / preview["path"]).is_file())
+                self.assertEqual(get_job("job1")["items"][0]["note"], "Make this part 20% larger")
+                with self.assertRaises(ValueError):
+                    save_item("job1", {"file": "../README.md", "tag": "bad"})
+                fake = root / "outputs" / "final_car.stl"
+                fake.write_text("Final assembled sports car.\n", encoding="utf-8")
+                from markup import list_models
+                listed = [item["path"] for item in list_models()]
+                self.assertIn("inputs/cog.stl", listed)
+                self.assertNotIn("outputs/final_car.stl", listed)
+
+    def test_artifact_packet_replaces_raw_transcript(self):
+        from artifacts import append_feedback, context_packet, record_brief, record_draft, record_request
+        from memory import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "data").mkdir()
+            image = root / "inputs" / "draft.png"
+            image.write_bytes(b"png")
+            with patch.dict(os.environ, {
+                "U1_ROOT": str(root),
+                "U1_ARTIFACT_DIR": str(root / "data" / "artifacts"),
+                "U1_MEMORY_DB": str(root / "data" / "u1-memory.sqlite"),
+            }):
+                store = MemoryStore(root / "data" / "u1-memory.sqlite")
+                job_id = store.create_job("owl")
+                record_request(job_id, "Make a small owl figurine 80 mm tall.")
+                record_brief(job_id, "A single owl figurine with a flat base")
+                record_draft(job_id, "pipe1", image, "A single owl figurine with a flat base")
+                from artifacts import load_state, select_draft
+                self.assertFalse(load_state(job_id).get("draft_chosen"))
+                select_draft(job_id, image)
+                self.assertTrue(load_state(job_id).get("draft_chosen"))
+                select_draft(job_id, "")
+                self.assertFalse(load_state(job_id).get("draft_chosen"))
+                append_feedback(job_id, "Make the base thicker")
+                packet = context_packet(job_id)
+                self.assertIn("Flux brief:", packet)
+                self.assertIn("Make the base thicker", packet)
+                self.assertIn("awaiting_approval", packet)
+                self.assertNotIn("raw chat transcript.", packet.split("Use these artifacts as the working context.")[0])
+                self.assertIn("Do not rely on a raw chat transcript.", packet)
+                from artifacts import append_conversation, read_conversation
+                append_conversation(job_id, "user", "Make the base thicker", channel="pipeline")
+                append_conversation(job_id, "agent", "Redrafted the Flux image.", channel="pipeline")
+                log = read_conversation(job_id)
+                self.assertEqual(log[-2]["role"], "user")
+                self.assertEqual(log[-1]["text"], "Redrafted the Flux image.")
+                self.assertTrue((root / "data" / "artifacts" / job_id / "conversation.jsonl").is_file())
+
+    def test_project_downloads_stay_in_project_folder(self):
+        from artifacts import ensure_project_outputs, record_draft
+        from files import list_downloads
+        from memory import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "outputs").mkdir()
+            (root / "data").mkdir()
+            other = root / "outputs" / "other-project.stl"
+            other.write_text("solid other\nendsolid other\n", encoding="utf-8")
+            with patch.dict(os.environ, {
+                "U1_ROOT": str(root),
+                "U1_MEMORY_DB": str(root / "data" / "u1-memory.sqlite"),
+                "U1_ARTIFACT_DIR": str(root / "data" / "artifacts"),
+            }):
+                store = MemoryStore(root / "data" / "u1-memory.sqlite")
+                job_id = store.create_job("owl")
+                folder = ensure_project_outputs(job_id)
+                self.assertEqual(folder, root / "outputs" / job_id)
+                draft = folder / "draft.png"
+                draft.write_bytes(b"png")
+                record_draft(job_id, "pipe1", draft, "owl draft")
+                listed = [item["path"] for item in list_downloads(job_id)]
+                self.assertIn(f"outputs/{job_id}/draft.png", listed)
+                self.assertNotIn("outputs/other-project.stl", listed)
+                self.assertEqual(list_downloads(), [])
+                store.write(job_id, "file", "outputs/other-project.stl", "outputs/other-project.stl", exact=True)
+                listed = [item["path"] for item in list_downloads(job_id)]
+                self.assertNotIn("outputs/other-project.stl", listed)
 
     def test_discover_records_local_only(self):
         report = discover()

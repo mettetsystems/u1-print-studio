@@ -49,12 +49,16 @@ def generate(filename: str, longest_mm: float = 100, resolution: int = 256) -> d
     photo = source(filename)
     folder = ROOT / "outputs" / uuid4().hex
     folder.mkdir(parents=True)
+    env = os.environ.copy()
+    cuda_home = os.environ.get("CUDA_HOME") or str(Path.home() / "MobyAI-NVMe/runtimes/cuda-13.4.3")
+    if (Path(cuda_home) / "lib").is_dir():
+        env["LD_LIBRARY_PATH"] = str(Path(cuda_home) / "lib") + ":" + env.get("LD_LIBRARY_PATH", "")
     with (folder / "run.log").open("w") as log:
         result = subprocess.run([
             sys.executable, "run.py", str(photo), "--device", "cuda:0",
             "--pretrained-model-name-or-path", str(ROOT / "models/TripoSR"),
             "--mc-resolution", str(resolution), "--output-dir", str(folder)
-        ], cwd=ROOT / "vendor/TripoSR", stdout=log, stderr=subprocess.STDOUT)
+        ], cwd=ROOT / "vendor/TripoSR", stdout=log, stderr=subprocess.STDOUT, env=env)
     if result.returncode:
         raise RuntimeError(f"Generation failed. See {folder / 'run.log'}")
     import trimesh

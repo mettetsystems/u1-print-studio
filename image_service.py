@@ -14,7 +14,9 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from lora import list_loras, lora_scale, lora_trigger, resolve_lora
 from prompts import IMAGE_NEGATIVE, image_prompt
+from u1_dev import enabled as dev_enabled, image_size
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("U1_IMAGE_PORT", "47834"))
@@ -29,6 +31,8 @@ STATE = {
     "backend": "diffusers",
     "last_error": "",
     "model": MODEL,
+    "lora": "",
+    "lora_scale": 1.0,
 }
 PIPE = None
 VLLM_PROC = None
@@ -66,7 +70,7 @@ def choose_backend():
     forced = os.environ.get("U1_IMAGE_BACKEND", "").strip().lower()
     if forced in {"vllm", "diffusers"}:
         return forced
-    return "vllm" if vllm_bin() else "diffusers"
+    return "vllm" if vllm_bin() and vllm_ready() else "diffusers"
 
 
 def status():
@@ -85,6 +89,9 @@ def status():
         "busy": STATE["busy"],
         "backend": STATE["backend"],
         "model": STATE["model"],
+        "lora": STATE.get("lora") or "",
+        "lora_scale": STATE.get("lora_scale", 1.0),
+        "loras": list_loras(),
         "last_error": STATE["last_error"],
         "endpoint": f"http://{HOST}:{PORT}",
         "vllm": vllm_url() if STATE["backend"] == "vllm" else "",
@@ -153,20 +160,56 @@ def vllm_wake():
     raise RuntimeError("vLLM wake request failed")
 
 
-def load_diffusers():
-    global PIPE
-    if PIPE is not None:
-        STATE["loaded"] = True
-        STATE["sleeping"] = False
+def clear_lora(pipe):
+    if pipe is None:
         return
-    import torch
-    from diffusers import FluxPipeline
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is not available for the image endpoint")
-    pipe = FluxPipeline.from_pretrained(MODEL, torch_dtype=torch.bfloat16)
-    pipe.enable_model_cpu_offload()
-    pipe.vae.enable_tiling()
-    PIPE = pipe
+    for name in ("unfuse_lora", "unload_lora_weights"):
+        method = getattr(pipe, name, None)
+        if method is None:
+            continue
+        try:
+            method()
+        except Exception:
+            pass
+    STATE["lora"] = ""
+    STATE["lora_scale"] = 1.0
+
+
+def apply_lora(pipe, name, scale=1.0):
+    clear_lora(pipe)
+    if not name:
+        return
+    try:
+        import peft  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError("Install PEFT in the image environment before loading a LoRA") from exc
+    path = resolve_lora(name)
+    pipe.load_lora_weights(str(path.parent), weight_name=path.name)
+    weight = lora_scale(scale)
+    try:
+        pipe.set_adapters(["default"], adapter_weights=[weight])
+    except Exception:
+        if hasattr(pipe, "fuse_lora"):
+            pipe.fuse_lora(lora_scale=weight)
+    STATE["lora"] = path.name
+    STATE["lora_scale"] = weight
+
+
+def load_diffusers(lora="", scale=1.0):
+    global PIPE
+    if PIPE is None:
+        import torch
+        from diffusers import FluxPipeline
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is not available for the image endpoint")
+        pipe = FluxPipeline.from_pretrained(MODEL, torch_dtype=torch.bfloat16)
+        if dev_enabled():
+            pipe.enable_sequential_cpu_offload()
+        else:
+            pipe.enable_model_cpu_offload()
+        pipe.vae.enable_tiling()
+        PIPE = pipe
+    apply_lora(PIPE, lora, scale)
     STATE["loaded"] = True
     STATE["sleeping"] = False
     STATE["last_error"] = ""
@@ -178,7 +221,10 @@ def unload_diffusers():
     PIPE = None
     STATE["loaded"] = False
     STATE["sleeping"] = True
+    STATE["lora"] = ""
+    STATE["lora_scale"] = 1.0
     if pipe is not None:
+        clear_lora(pipe)
         del pipe
     gc.collect()
     try:
@@ -190,20 +236,21 @@ def unload_diffusers():
         pass
 
 
-def load():
-    STATE["backend"] = choose_backend()
+def load(lora="", scale=1.0):
+    STATE["backend"] = "diffusers" if lora else choose_backend()
     if STATE["backend"] == "vllm":
         start_vllm()
         vllm_wake()
     else:
-        load_diffusers()
+        load_diffusers(lora, scale)
     STATE["last_error"] = ""
     return status()
 
 
 def unload():
-    STATE["backend"] = choose_backend()
-    if STATE["backend"] == "vllm" and vllm_ready():
+    if PIPE is not None or STATE.get("backend") == "diffusers":
+        unload_diffusers()
+    elif STATE.get("backend") == "vllm" and vllm_ready():
         vllm_sleep()
     else:
         unload_diffusers()
@@ -227,32 +274,103 @@ def generate_vllm(prompt, dest, system=None, seed=42):
     return {"file": str(dest), "prompt": body["prompt"], "backend": "vllm"}
 
 
+def resolve_source_image(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    rel = Path(raw)
+    if rel.is_absolute():
+        path = rel.resolve()
+        path.relative_to(ROOT)
+    else:
+        if ".." in rel.parts:
+            raise ValueError("Source image must stay under inputs/ or outputs/")
+        path = (ROOT / rel).resolve()
+        path.relative_to(ROOT)
+    if path.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not path.is_file():
+        raise ValueError("Choose a PNG or JPEG draft under inputs/ or outputs/")
+    if path.parts and ROOT in path.parents:
+        top = path.relative_to(ROOT).parts[0]
+        if top not in {"inputs", "outputs"}:
+            raise ValueError("Source image must stay under inputs/ or outputs/")
+    return path
+
+
 def generate_diffusers(prompt, dest, system=None, seed=42):
     import torch
     image = PIPE(
         image_prompt(prompt, system),
         negative_prompt=IMAGE_NEGATIVE,
-        width=896,
-        height=896,
+        width=image_size(),
+        height=image_size(),
         guidance_scale=0.0,
         num_inference_steps=4,
         max_sequence_length=256,
         generator=torch.Generator("cpu").manual_seed(int(seed)),
     ).images[0]
     image.save(dest)
-    return {"file": str(dest), "prompt": image_prompt(prompt, system), "backend": "diffusers"}
+    return {
+        "file": str(dest),
+        "prompt": image_prompt(prompt, system),
+        "backend": "diffusers",
+        "lora": STATE.get("lora") or "",
+        "lora_scale": STATE.get("lora_scale", 1.0),
+    }
 
 
-def generate(prompt, dest, system=None, seed=42):
+def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
+    import torch
+    from diffusers import FluxImg2ImgPipeline
+    from PIL import Image
+    size = image_size()
+    init = Image.open(source).convert("RGB").resize((size, size))
+    pipe = FluxImg2ImgPipeline.from_pipe(PIPE)
+    image = pipe(
+        image_prompt(prompt, system),
+        image=init,
+        strength=float(strength),
+        width=size,
+        height=size,
+        guidance_scale=0.0,
+        num_inference_steps=8,
+        max_sequence_length=256,
+        generator=torch.Generator("cpu").manual_seed(int(seed)),
+    ).images[0]
+    image.save(dest)
+    return {
+        "file": str(dest),
+        "prompt": image_prompt(prompt, system),
+        "backend": "diffusers-img2img",
+        "source": str(source),
+        "strength": float(strength),
+        "lora": STATE.get("lora") or "",
+        "lora_scale": STATE.get("lora_scale", 1.0),
+    }
+
+
+def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62):
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    load()
-    try:
-        if STATE["backend"] == "vllm":
-            return generate_vllm(prompt, dest, system, seed)
-        return generate_diffusers(prompt, dest, system, seed)
-    finally:
-        unload()
+    text = str(prompt or "")
+    cue = lora_trigger(trigger)
+    if cue:
+        text = f"{cue}, {text}".strip(", ")
+    source = resolve_source_image(image)
+    from gpu_coord import occupy
+    with occupy("flux"):
+        if source or lora:
+            STATE["backend"] = "diffusers"
+            load_diffusers(lora, scale)
+        else:
+            load(lora, scale)
+        try:
+            if source:
+                return generate_img2img(text, dest, source, system, seed, strength)
+            if STATE["backend"] == "vllm":
+                return generate_vllm(text, dest, system, seed)
+            return generate_diffusers(text, dest, system, seed)
+        finally:
+            unload()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -266,8 +384,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if urlparse(self.path).path == "/status":
+        path = urlparse(self.path).path
+        if path == "/status":
             self._send(status())
+            return
+        if path == "/loras":
+            self._send({"loras": list_loras()})
             return
         self._send({"error": "Not found"}, 404)
 
@@ -275,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
-        if path not in {"/load", "/unload", "/generate"}:
+        if path not in {"/load", "/unload", "/offload", "/generate"}:
             self._send({"error": "Not found"}, 404)
             return
         if not LOCK.acquire(blocking=False):
@@ -284,13 +406,39 @@ class Handler(BaseHTTPRequestHandler):
         STATE["busy"] = True
         try:
             if path == "/load":
+                from gpu_coord import claim
+                claim("flux")
                 self._send(load())
-            elif path == "/unload":
+            elif path == "/offload" or (path == "/unload" and payload.get("hold")):
                 self._send(unload())
+            elif path == "/unload":
+                from gpu_coord import release
+                try:
+                    self._send(unload())
+                finally:
+                    release("qwen")
             else:
-                name = Path(payload.get("filename") or f"{uuid4().hex}.png").name
-                dest = ROOT / "inputs" / name
-                result = generate(payload.get("prompt", ""), dest, payload.get("system"), payload.get("seed", 42))
+                raw = str(payload.get("path") or payload.get("filename") or f"{uuid4().hex}.png")
+                rel = Path(raw)
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise ValueError("Image path must stay under inputs/ or outputs/")
+                if rel.parts and rel.parts[0] in {"inputs", "outputs"}:
+                    dest = (ROOT / rel).resolve()
+                    dest.relative_to(ROOT)
+                else:
+                    dest = ROOT / "inputs" / Path(raw).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                result = generate(
+                    payload.get("prompt", ""),
+                    dest,
+                    payload.get("system"),
+                    payload.get("seed", 42),
+                    payload.get("lora") or "",
+                    payload.get("lora_scale", 1.0),
+                    payload.get("lora_trigger") or "",
+                    payload.get("image") or payload.get("source") or "",
+                    payload.get("strength", 0.62),
+                )
                 result.update(status())
                 self._send(result)
         except Exception as exc:

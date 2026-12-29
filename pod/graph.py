@@ -13,6 +13,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from memory import extract_facts, open_store, record_facts
+from markup import job_summary
 
 ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 GRAPH_DB = Path(os.environ.get("U1_GRAPH_DB", ROOT / "data" / "u1-graph.sqlite"))
@@ -21,6 +22,10 @@ MECHANICAL_RE = re.compile(
     re.I,
 )
 MAX_RETRIES = 2
+APPROVE_RE = re.compile(
+    r"\b(approve|approved|looks good|go ahead|proceed|use this(?: image| draft)?|continue to (?:3d|triposr|parts?))\b",
+    re.I,
+)
 
 os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
 os.environ.setdefault("LANGSMITH_TRACING", "false")
@@ -37,6 +42,7 @@ class JobState(TypedDict, total=False):
     reply: str
     error: str
     retries: int
+    channel: str
     files: list
     missing: list
     transcript: list
@@ -46,6 +52,27 @@ class JobState(TypedDict, total=False):
 def graph_db_path():
     GRAPH_DB.parent.mkdir(parents=True, exist_ok=True)
     return GRAPH_DB
+
+
+def image_review_ready():
+    try:
+        from agent import pipeline_route
+        route = pipeline_route() or {}
+        if route.get("hardware_ok"):
+            return True
+        gpus = ((route.get("gpus") or {}).get("gpus")) or []
+        if gpus:
+            return True
+    except Exception:
+        pass
+    try:
+        sys_path_root = str(ROOT)
+        if sys_path_root not in __import__("sys").path:
+            __import__("sys").path.insert(0, sys_path_root)
+        from gpu_assign import sufficient
+        return sufficient()
+    except Exception:
+        return False
 
 
 def current_route():
@@ -80,8 +107,16 @@ def prepare(state: JobState) -> JobState:
     store = open_store()
     prompt = state.get("prompt") or ""
     job_id = store.create_job(title=prompt[:80], job_id=state.get("job_id"))
+    from artifacts import ensure_project_outputs
+    ensure_project_outputs(job_id)
     if prompt:
         record_facts(store, job_id, extract_facts(prompt, source="user"))
+    markup = job_summary(job_id)
+    if markup:
+        store.write(job_id, "markup", "job_markup", markup[:1200], exact=True)
+        prompt = prompt + "\n\nManual model markup from the viewer:\n" + markup
+    from artifacts import record_request
+    record_request(job_id, prompt)
     store.write(job_id, "decision", "graph_stage", "prepare", exact=True)
     return {
         "job_id": job_id,
@@ -97,17 +132,40 @@ def route_job(state: JobState) -> JobState:
     job_id = state["job_id"]
     chosen = current_route()
     prompt = (state.get("prompt") or "").lower()
-    if "code-3d" in prompt or "code to 3d" in prompt:
-        chosen = {"path": "code-3d", "reason": "The user asked for the code-to-3D path."}
-    elif "text-image-3d" in prompt or "text to image" in prompt:
-        if chosen["path"] != "text-image-3d":
+    from artifacts import load_state
+    selected = load_state(job_id).get("pipeline_choice")
+    channel = state.get("channel") or "cad"
+    if channel == "cad":
+        chosen = {"path": "code-3d", "reason": "Design request stays on Agentic CAD or image-pipeline part refinement."}
+    elif channel == "pipeline":
+        chosen = {"path": "text-image-3d", "reason": "The image pipeline form owns Flux draft review."}
+        if not image_review_ready():
             store.write(job_id, "rejection", "text-image-3d", chosen["reason"] or "GPU pipeline unavailable", exact=True)
-            chosen = {"path": "code-3d", "reason": chosen["reason"] or "GPU pipeline unavailable; using code-to-3D."}
-        else:
-            chosen = {"path": "text-image-3d", "reason": "The user asked for text-image-3d and the pipeline is ready."}
+            chosen = {"path": "code-3d", "reason": "Flux review is unavailable; using Agentic CAD."}
+    else:
+        if selected in {"code-3d", "text-image-3d"}:
+            chosen = {"path": selected, "reason": "The project pipeline selection is " + selected + "."}
+            if selected == "text-image-3d" and not image_review_ready():
+                chosen = {"path": "code-3d", "reason": "Text-image-3D was selected, but Flux review is unavailable; using Agentic CAD."}
+        if "code-3d" in prompt or "code to 3d" in prompt or "agentic cad" in prompt:
+            chosen = {"path": "code-3d", "reason": "The user asked for the Agentic CAD path."}
+        elif "text-image-3d" in prompt or "text to image" in prompt or "flux" in prompt:
+            if chosen["path"] != "text-image-3d" and not image_review_ready():
+                store.write(job_id, "rejection", "text-image-3d", chosen["reason"] or "GPU pipeline unavailable", exact=True)
+                chosen = {"path": "code-3d", "reason": chosen["reason"] or "GPU pipeline unavailable; using code-to-3D."}
+            else:
+                chosen = {"path": "text-image-3d", "reason": "The user asked for a collaborative Flux draft review."}
+        elif not selected and image_review_ready() and not wants_mechanical(state.get("prompt") or "", store, job_id):
+            chosen = {"path": "text-image-3d", "reason": "Flux is ready for a collaborative draft before 3D."}
+    review = load_state(job_id)
+    if channel == "pipeline" and review.get("review") == "awaiting_approval":
+        chosen = {"path": "text-image-3d", "reason": "A Flux draft is waiting for collaborative review."}
     store.write(job_id, "path", "modeling_path", chosen["path"], exact=True)
     store.write(job_id, "decision", "graph_stage", "route", exact=True)
-    stage = "ask" if state.get("missing") else chosen["path"]
+    if channel == "pipeline" and review.get("review") == "awaiting_approval":
+        stage = "text-image-3d"
+    else:
+        stage = "ask" if state.get("missing") else chosen["path"]
     return {"route": chosen["path"], "route_reason": chosen["reason"], "stage": stage}
 
 
@@ -151,59 +209,170 @@ def pipeline_request(path, payload=None, timeout=30):
         return json.loads(response.read().decode())
 
 
-async def run_pipeline_stage(state: JobState) -> JobState:
+async def wait_for_pipeline(key, wanted, store, job_id):
     import asyncio
+    report = {}
+    for _ in range(600):
+        report = pipeline_request(f"/jobs/{key}")
+        stage_name = report.get("state")
+        store.write(job_id, "decision", "pipeline_state", stage_name or "unknown", exact=True)
+        if stage_name in wanted or stage_name == "failed":
+            break
+        await asyncio.sleep(2)
+    return report
+
+
+def pipeline_files(report):
+    files = []
+    stages = ((report.get("report") or {}).get("stages") or {})
+    for stage in stages.values():
+        if isinstance(stage, dict):
+            for key_name in ("file", "assembled"):
+                if stage.get(key_name):
+                    files.append(str(stage[key_name]))
+            files.extend(str(item) for item in stage.get("files") or [])
+    return files
+
+
+async def run_pipeline_stage(state: JobState) -> JobState:
+    from agent import draft_brief
+    from artifacts import (
+        append_feedback,
+        context_packet,
+        load_state,
+        read_text,
+        record_approval,
+        record_brief,
+        record_draft,
+    )
     store = open_store()
     job_id = state["job_id"]
+    prompt = state.get("prompt") or ""
     store.write(job_id, "decision", "graph_stage", "text-image-3d", exact=True)
     try:
-        started = pipeline_request("/jobs", {
-            "prompt": state.get("prompt") or "",
-            "longest_mm": 100,
-            "num_parts": 3,
-            "resolution": 256,
-            "joint": "ball",
-        })
+        review = load_state(job_id)
+        packet = context_packet(job_id, query=prompt)
+        lora_spec = {
+            "lora": review.get("lora") or "",
+            "lora_scale": review.get("lora_scale") if review.get("lora_scale") is not None else 1.0,
+            "lora_trigger": review.get("lora_trigger") or "",
+        }
+        if review.get("review") == "awaiting_approval" and APPROVE_RE.search(prompt):
+            if not review.get("draft_image"):
+                raise RuntimeError("Approve a Flux image before starting 3D")
+            record_approval(job_id)
+            key = review.get("pipeline_id")
+            pipeline_request(f"/jobs/{key}/approve", {
+                "image": review.get("draft_image"),
+                "longest_mm": 100,
+                "num_parts": 3,
+                "resolution": 256,
+                "joint": "ball",
+                "recon_backend": review.get("recon_backend") or "triposr",
+                "job_id": job_id,
+            })
+            report = await wait_for_pipeline(key, {"done"}, store, job_id)
+            if report.get("state") != "done":
+                raise RuntimeError(report.get("error") or "3D pipeline failed after approval")
+            files = pipeline_files(report)
+            for path in files:
+                store.write(job_id, "file", path, path, exact=True)
+            from artifacts import record_parts
+            record_parts(job_id, [path for path in files if str(path).endswith(".stl")])
+            return {"stage": "inspect", "pipeline": report, "files": files, "error": "",
+                    "reply": "Approved the Flux draft. TripoSR and PartCrafter finished. Pull the parts into Agentic CAD to refine them."}
+        if review.get("review") == "awaiting_approval":
+            selected = review.get("draft_image") if review.get("draft_chosen") else ""
+            append_feedback(job_id, prompt)
+            brief = draft_brief(
+                read_text(job_id, "request.txt") or prompt,
+                feedback=prompt,
+                previous=read_text(job_id, "brief.txt"),
+                packet=context_packet(job_id, query=prompt),
+            )
+            record_brief(job_id, brief)
+            key = review.get("pipeline_id")
+            redraft = {
+                "brief": brief,
+                "feedback": prompt,
+                "job_id": job_id,
+                **lora_spec,
+            }
+            if selected:
+                redraft["image"] = selected
+                redraft["strength"] = 0.62
+            pipeline_request(f"/jobs/{key}/redraft", redraft)
+            report = await wait_for_pipeline(key, {"awaiting_approval"}, store, job_id)
+            if report.get("state") != "awaiting_approval":
+                raise RuntimeError(report.get("error") or "Flux redraft failed")
+            image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
+            image = image_stage.get("file")
+            record_draft(job_id, key, image, brief, seed=report.get("seed") or 43, images=image_stage.get("files") or [])
+            if selected:
+                reply = (
+                    "I revised the selected Flux image from your feedback and the draft artifacts.\n"
+                    f"Source: {selected}\n"
+                    f"Brief: {brief}\n"
+                    "Review the new images. Select one to keep working on it, send more feedback, or approve it to continue to TripoSR and PartCrafter."
+                )
+            else:
+                reply = (
+                    "I revised the Flux brief from your feedback and the draft artifacts.\n"
+                    f"Brief: {brief}\n"
+                    "Review the new images. Select one to revise that image, send more feedback, or approve it to continue to TripoSR and PartCrafter."
+                )
+            return {
+                "stage": "await_review",
+                "pipeline": {"id": key, **report},
+                "files": [image] if image else [],
+                "error": "",
+                "reply": reply,
+            }
+        brief = draft_brief(prompt, packet=packet)
+        record_brief(job_id, brief)
+        started = pipeline_request("/jobs", {"prompt": prompt, "brief": brief, "stage": "draft", "job_id": job_id, **lora_spec})
         key = started.get("id")
         if not key:
-            raise RuntimeError(started.get("error") or "Pipeline did not start")
-        report = {}
-        for _ in range(600):
-            report = pipeline_request(f"/jobs/{key}")
-            stage_name = report.get("state")
-            store.write(job_id, "decision", "pipeline_state", stage_name or "unknown", exact=True)
-            if stage_name in {"done", "failed"}:
-                break
-            await asyncio.sleep(2)
-        if report.get("state") != "done":
-            raise RuntimeError(report.get("error") or "Pipeline failed")
-        files = []
-        stages = ((report.get("report") or {}).get("stages") or {})
-        for stage in stages.values():
-            if isinstance(stage, dict):
-                for key_name in ("file", "assembled"):
-                    if stage.get(key_name):
-                        files.append(str(stage[key_name]))
-                files.extend(str(item) for item in stage.get("files") or [])
-        for path in files:
-            store.write(job_id, "file", path, path, exact=True)
-        return {"stage": "inspect", "pipeline": report, "files": files, "error": "",
-                "reply": "Pipeline stages finished. Review the generated files and joint cuts."}
+            raise RuntimeError(started.get("error") or "Flux draft did not start")
+        report = await wait_for_pipeline(key, {"awaiting_approval"}, store, job_id)
+        if report.get("state") != "awaiting_approval":
+            raise RuntimeError(report.get("error") or "Flux draft failed")
+        image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
+        image = image_stage.get("file")
+        record_draft(job_id, key, image, brief, seed=report.get("seed") or 42, images=image_stage.get("files") or [])
+        return {
+            "stage": "await_review",
+            "pipeline": {"id": key, **report},
+            "files": [image] if image else [],
+            "error": "",
+            "reply": (
+                "I made a first-guess Flux brief from the job artifacts and generated a draft image.\n"
+                f"Brief: {brief}\n"
+                "Review the image with me. Send feedback to redraft, or approve it to continue to TripoSR and PartCrafter."
+            ),
+        }
     except Exception as exc:
         retries = int(state.get("retries") or 0) + 1
         store.write(job_id, "rejection", "text-image-3d", str(exc)[:400], exact=True)
         next_stage = "failed" if retries > MAX_RETRIES else "text-image-3d"
         return {"stage": next_stage, "error": str(exc)[:400], "retries": retries,
-                "reply": f"Pipeline stage failed: {exc}"}
+                "reply": f"Image review stage failed: {exc}"}
+
+
+def hold_review(state: JobState) -> JobState:
+    store = open_store()
+    store.write(state["job_id"], "decision", "graph_stage", "await_review", exact=True)
+    return {
+        "stage": "await_review",
+        "reply": state.get("reply") or "Review the Flux draft with the agent.",
+        "pipeline": state.get("pipeline") or {},
+        "files": state.get("files") or [],
+    }
 
 
 def inspect_outputs(state: JobState) -> JobState:
     store = open_store()
     files = list(state.get("files") or [])
-    for folder in ("inputs", "outputs"):
-        root = ROOT / folder
-        if root.is_dir():
-            files.extend(str(path.relative_to(ROOT)) for path in sorted(root.rglob("*")) if path.is_file() and path.name != ".gitkeep")
     unique = []
     for path in files:
         if path not in unique:
@@ -238,6 +407,8 @@ def after_model(state: JobState) -> str:
         return "inspect"
     if stage == "failed":
         return "fail"
+    if stage == "await_review":
+        return "review"
     if stage == "text-image-3d":
         return "pipeline"
     return "code_3d"
@@ -251,15 +422,18 @@ def build_graph(checkpointer):
     builder.add_node("code_3d", run_code_3d)
     builder.add_node("pipeline", run_pipeline_stage)
     builder.add_node("inspect", inspect_outputs)
+    builder.add_node("review", hold_review)
     builder.add_node("fail", fail_job)
     builder.add_edge(START, "prepare")
     builder.add_edge("prepare", "route")
     builder.add_conditional_edges("route", after_route, {"ask": "ask", "pipeline": "pipeline", "code_3d": "code_3d"})
-    builder.add_conditional_edges("code_3d", after_model, {"inspect": "inspect", "fail": "fail", "code_3d": "code_3d", "pipeline": "pipeline"})
-    builder.add_conditional_edges("pipeline", after_model, {"inspect": "inspect", "fail": "fail", "code_3d": "code_3d", "pipeline": "pipeline"})
+    builder.add_conditional_edges("code_3d", after_model, {"inspect": "inspect", "fail": "fail", "code_3d": "code_3d", "pipeline": "pipeline", "review": "review"})
+    builder.add_conditional_edges("pipeline", after_model, {"inspect": "inspect", "fail": "fail", "code_3d": "code_3d", "pipeline": "pipeline", "review": "review"})
     builder.add_edge("ask", END)
     builder.add_edge("inspect", END)
+    builder.add_edge("review", END)
     builder.add_edge("fail", END)
+    # await_review ends the turn so the user and agent can inspect the draft artifacts.
     return builder.compile(checkpointer=checkpointer)
 
 
@@ -270,15 +444,24 @@ def open_checkpointer():
     return saver
 
 
-async def run_job(messages, job_id=None, prompt=None):
+async def run_job(messages, job_id=None, prompt=None, pipeline=None, channel=None):
     prompt = prompt or next((str(item.get("content") or "") for item in reversed(messages) if item.get("role") == "user"), "")
     store = open_store()
     job_id = store.create_job(title=prompt[:80], job_id=job_id)
+    if pipeline in {"code-3d", "text-image-3d"}:
+        from artifacts import set_pipeline
+        set_pipeline(job_id, pipeline)
     config = {"configurable": {"thread_id": job_id}}
     async with AsyncSqliteSaver.from_conn_string(str(graph_db_path())) as saver:
         graph = build_graph(saver)
         result = await graph.ainvoke(
-            {"job_id": job_id, "prompt": prompt, "messages": list(messages), "retries": 0},
+            {
+                "job_id": job_id,
+                "prompt": prompt,
+                "messages": [{"role": "user", "content": prompt}],
+                "retries": 0,
+                "channel": channel or "cad",
+            },
             config=config,
         )
     return {
@@ -291,6 +474,8 @@ async def run_job(messages, job_id=None, prompt=None):
         "error": result.get("error") or "",
         "transcript": result.get("transcript") or [],
         "memory": store.summary(job_id, query=prompt),
+        "pipeline": result.get("pipeline") or {},
+        "review": (result.get("stage") == "await_review"),
     }
 
 

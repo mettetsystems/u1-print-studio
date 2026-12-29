@@ -1,0 +1,31 @@
+"""Developer-mode defaults for smaller local models."""
+import os
+
+
+def enabled():
+    return os.environ.get("U1_DEV", "").strip().lower() in {"1", "true", "yes", "dev"}
+
+
+def image_size():
+    raw = os.environ.get("U1_IMAGE_SIZE", "").strip()
+    if raw.isdigit():
+        return max(256, min(896, int(raw)))
+    return 512 if enabled() else 896
+
+
+def draft_count():
+    raw = os.environ.get("U1_DRAFT_COUNT", "").strip()
+    if raw.isdigit():
+        return max(1, min(3, int(raw)))
+    return 1 if enabled() else 3
+
+
+def llama_ctx():
+    raw = os.environ.get("U1_LLAMA_CTX", "").strip()
+    if raw.isdigit():
+        return raw
+    return "4096" if enabled() else "8192"
+
+
+def chat_alias():
+    return "Qwen2.5-7B-Instruct" if enabled() else "Qwen3-32B-Q4_K_M"

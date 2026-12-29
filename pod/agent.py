@@ -77,11 +77,14 @@ async def list_mcp_tools():
     return inventory
 
 
-async def call_mcp(qualified, arguments):
+async def call_mcp(qualified, arguments, job_id=None):
     server_name, tool_name = qualified.split("__", 1)
     server = next(item for item in load_servers() if item["name"] == server_name)
+    env = {**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"}
+    if job_id:
+        env["U1_JOB_ID"] = str(job_id)
     params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
-                                   env={**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"})
+                                   env=env)
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as client:
             await client.initialize()
@@ -202,6 +205,67 @@ def call_memory(store, job_id, name, arguments):
     raise ValueError("Unknown memory tool")
 
 
+def gpu_session(role="qwen"):
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from gpu_coord import remote_occupy
+    return remote_occupy(role)
+
+
+def complete_text(prompt, endpoint=None):
+    import re
+    endpoint = endpoint or discover().get("selected")
+    if not endpoint:
+        raise RuntimeError("No local model endpoint is reachable.")
+    with gpu_session("qwen"):
+        return _complete_text(prompt, endpoint)
+
+
+def _complete_text(prompt, endpoint):
+    import re
+    data = post_chat(endpoint, {
+        "model": endpoint.get("model") or "local",
+        "messages": [
+            {"role": "system", "content": "Write only the reconstruction-ready Flux subject brief. No preamble."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.3,
+    })
+    text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    if not text:
+        raise RuntimeError("The local model returned an empty image brief")
+    return text
+
+
+def draft_brief(user_text, feedback="", previous="", packet=""):
+    request = " ".join(str(user_text or "").split())
+    artifact_note = f"\nCurrent job artifacts:\n{packet}" if packet else ""
+    if feedback:
+        ask = (
+            "Revise this reconstruction-ready Flux brief from the draft artifacts and user feedback.\n"
+            f"Original request: {request}\n"
+            f"Previous brief: {previous or request}\n"
+            f"User feedback: {feedback}\n"
+            "Revise the selected draft image. Keep one isolated printable object, three-quarter view, full silhouette, plain background."
+            + artifact_note
+        )
+    else:
+        ask = (
+            "Make an initial best-guess reconstruction-ready Flux brief for this design request.\n"
+            f"Request: {request}\n"
+            "Keep one isolated printable object, three-quarter view, full silhouette, plain background, thick features, stable base."
+            + artifact_note
+        )
+    try:
+        return complete_text(ask)
+    except Exception:
+        base = previous or request
+        if feedback:
+            return f"{base}. Apply this revision: {feedback}"
+        return base
+
+
 def latest_user_text(messages):
     for item in reversed(messages):
         if item.get("role") == "user":
@@ -213,6 +277,7 @@ def build_system(endpoint, inventory, store, job_id, query):
     sys.path.insert(0, str(ROOT))
     from prompts import chat_system
     safe_endpoint = {k: v for k, v in dict(endpoint).items() if k != "api_key"}
+    from artifacts import context_packet
     return chat_system(skill_text()) + "\n\n# Local inventory\n" + json.dumps({
         "model": safe_endpoint,
         "mcp": [{"name": s["name"], "ok": s["ok"], "tools": [t["tool"] for t in s["tools"]]} for s in inventory],
@@ -221,7 +286,7 @@ def build_system(endpoint, inventory, store, job_id, query):
         "offline": not bool(endpoint.get("remote") or endpoint.get("label") == "frontier"),
         "stl_inputs": sorted(str(p.relative_to(ROOT)) for p in (ROOT / "inputs").glob("*.stl")),
         "job_id": job_id,
-    }, indent=2) + "\n\n# Job memory\n" + store.summary(job_id, query=query)
+    }, indent=2) + "\n\n# Job artifacts\n" + context_packet(job_id, query=query)
 
 
 def post_chat(endpoint, payload):
@@ -262,15 +327,27 @@ async def chat(messages, endpoint=None, job_id=None):
     store = open_store()
     title = latest_user_text(messages)[:80]
     job_id = store.create_job(title=title, job_id=job_id)
+    from artifacts import ensure_project_outputs
+    ensure_project_outputs(job_id)
     for item in messages:
         if item.get("role") == "user":
             record_facts(store, job_id, extract_facts(item.get("content"), source="user"))
     inventory = await list_mcp_tools()
     tools = openai_tools(inventory) + MEMORY_TOOLS
     query = latest_user_text(messages)
-    history = [{"role": "system", "content": build_system(endpoint, inventory, store, job_id, query)}] + list(messages)
+    from artifacts import record_request
+    record_request(job_id, query)
+    history = [
+        {"role": "system", "content": build_system(endpoint, inventory, store, job_id, query)},
+        {"role": "user", "content": query},
+    ]
     transcript = []
     use_tools = True
+    with gpu_session("qwen"):
+        return await _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools)
+
+
+async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools):
     for _ in range(MAX_TURNS):
         history[0]["content"] = build_system(endpoint, inventory, store, job_id, query)
         payload = {
@@ -320,7 +397,7 @@ async def chat(messages, endpoint=None, job_id=None):
                 if qualified.startswith("memory__"):
                     result = call_memory(store, job_id, qualified, arguments)
                 else:
-                    result = await call_mcp(qualified, arguments)
+                    result = await call_mcp(qualified, arguments, job_id=job_id)
             except Exception as exc:
                 result = {"error": str(exc)[:1000]}
             if not qualified.startswith("memory__"):

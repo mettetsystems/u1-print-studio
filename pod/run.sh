@@ -10,6 +10,14 @@ if [[ ! -f "$YAML" ]]; then
   exit 1
 fi
 
+if [[ "${U1_DEV:-}" == "1" ]]; then
+  export U1_DEV=1
+  export U1_IMAGE_SIZE="${U1_IMAGE_SIZE:-512}"
+  export U1_DRAFT_COUNT="${U1_DRAFT_COUNT:-1}"
+  export U1_LLAMA_CTX="${U1_LLAMA_CTX:-4096}"
+  echo "Developer mode: Qwen2.5-7B-Instruct, 512 px Flux drafts, one image per draft"
+fi
+
 echo "Preparing the pod sandbox for a local model or a frontier model"
 python3 "$ROOT/pod/model_boot.py"
 python3 - "$ROOT" <<'PY'
@@ -37,7 +45,16 @@ if extra_mounts:
     text = text.replace("    volumeMounts:\n", "    volumeMounts:\n" + "\n".join(extra_mounts) + "\n", 1)
     text = text.replace("  volumes:\n", "  volumes:\n" + "\n".join(extra_vols) + "\n", 1)
     yaml_path.write_text(text)
-print(json.loads(sandbox.read_text())["mode"] if sandbox.is_file() else "unknown")
+sandbox_data = json.loads(sandbox.read_text()) if sandbox.is_file() else {}
+endpoint = sandbox_data.get("endpoint") or ""
+if endpoint:
+    text = yaml_path.read_text()
+    text = text.replace('value: "http://127.0.0.1:8081"', f'value: "{endpoint}"', 1)
+    if f'value: "{endpoint}"' not in text:
+        import re
+        text = re.sub(r'(name: U1_MODEL_URL\n\s+value: )".*?"', rf'\1"{endpoint}"', text, count=1)
+    yaml_path.write_text(text)
+print(sandbox_data.get("mode") or "unknown")
 PY
 
 if ! curl -sf "http://127.0.0.1:${U1_PIPELINE_PORT:-47833}/status" >/dev/null; then
@@ -47,6 +64,10 @@ fi
 if ! curl -sf "http://127.0.0.1:${U1_IMAGE_PORT:-47834}/status" >/dev/null; then
   python3 "$ROOT/image_service.py" >/tmp/u1-image.log 2>&1 &
   echo $! > /tmp/u1-image.pid
+fi
+if ! curl -sf "http://127.0.0.1:${U1_GPU_PORT:-47835}/status" >/dev/null; then
+  python3 "$ROOT/gpu_coord.py" >/tmp/u1-gpu-coord.log 2>&1 &
+  echo $! > /tmp/u1-gpu-coord.pid
 fi
 
 if command -v podman >/dev/null; then

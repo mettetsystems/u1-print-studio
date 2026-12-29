@@ -11,4 +11,8 @@ if [[ -f /tmp/u1-vllm.pid ]]; then
   kill "$(cat /tmp/u1-vllm.pid)" >/dev/null 2>&1 || true
   rm -f /tmp/u1-vllm.pid
 fi
+if [[ -f /tmp/u1-gpu-coord.pid ]]; then
+  kill "$(cat /tmp/u1-gpu-coord.pid)" >/dev/null 2>&1 || true
+  rm -f /tmp/u1-gpu-coord.pid
+fi
 echo "Stopped $POD"

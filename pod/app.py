@@ -14,6 +14,7 @@ from agent import list_mcp_tools, skill_text
 from graph import run_job
 from discover import discover, save
 from files import UPLOAD_LIMIT, list_downloads, list_inputs, safe_download, safe_upload_name
+from markup import apply_preview, delete_item, get_job, job_summary, list_models, save_item
 
 ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 HOST = os.environ.get("U1_POD_HOST", "127.0.0.1")
@@ -44,6 +45,11 @@ async def home(_request):
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
 
+async def markup_script(_request):
+    text = (HERE / "markup.js").read_text(encoding="utf-8")
+    return Response(text, media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+
 async def status(_request):
     report = discover()
     save(report)
@@ -58,6 +64,7 @@ async def status(_request):
                  "error": item.get("error")} for item in inventory],
         "pipeline": pipeline_status(),
         "image": image_status(),
+        "gpu": gpu_status(),
         "prompts": prompt_catalog(),
         "inputs": list_inputs(),
     })
@@ -74,6 +81,16 @@ def image_status():
     from urllib.request import urlopen
     try:
         with urlopen(IMAGE + "/status", timeout=2) as response:
+            return json.loads(response.read().decode())
+    except Exception as exc:
+        return {"service": False, "error": str(exc)[:200]}
+
+
+def gpu_status():
+    from urllib.request import urlopen
+    url = os.environ.get("U1_GPU_URL", "http://127.0.0.1:47835")
+    try:
+        with urlopen(url + "/status", timeout=2) as response:
             return json.loads(response.read().decode())
     except Exception as exc:
         return {"service": False, "error": str(exc)[:200]}
@@ -107,17 +124,242 @@ async def prompts(_request):
     return JSONResponse(prompt_catalog())
 
 
+def project_payload(job):
+    from artifacts import load_state, project_parts
+    state = load_state(job["id"])
+    item = dict(job)
+    item["pipeline"] = state.get("pipeline_choice") or ""
+    item["parts"] = project_parts(job["id"])
+    item["review"] = state.get("review") or "idle"
+    item["pipeline_id"] = state.get("pipeline_id") or ""
+    item["draft_image"] = state.get("draft_image") or ""
+    item["draft_images"] = state.get("draft_images") or ([state["draft_image"]] if state.get("draft_image") else [])
+    item["draft_chosen"] = bool(state.get("draft_chosen"))
+    item["lora"] = state.get("lora") or ""
+    item["lora_scale"] = state.get("lora_scale") if state.get("lora_scale") is not None else 1.0
+    item["lora_trigger"] = state.get("lora_trigger") or ""
+    from artifacts import design_request_allowed
+    item["design_request"] = design_request_allowed(job["id"])
+    item["recon_backend"] = state.get("recon_backend") or "triposr"
+    item["output_dir"] = state.get("output_dir") or f"outputs/{job['id']}"
+    from artifacts import read_conversation
+    item["conversation"] = read_conversation(job["id"])
+    return item
+
+
+async def projects_index(_request):
+    from memory import open_store
+    return JSONResponse({"projects": [project_payload(job) for job in open_store().list_jobs()]})
+
+
+async def projects_create(request: Request):
+    from memory import open_store
+    payload = await request.json()
+    title = str(payload.get("title") or payload.get("name") or "").strip()
+    if not title:
+        return JSONResponse({"error": "Name the project first"}, 422)
+    store = open_store()
+    job_id = store.create_job(title=title)
+    store.write(job_id, "requirement", "project", title, exact=True)
+    pipeline = str(payload.get("pipeline") or "code-3d")
+    from artifacts import ensure_project_outputs, set_pipeline
+    ensure_project_outputs(job_id)
+    if pipeline in {"code-3d", "text-image-3d"}:
+        set_pipeline(job_id, pipeline)
+    return JSONResponse(project_payload(store.get_job(job_id)), 201)
+
+
+async def projects_recon(request: Request):
+    from memory import open_store
+    from artifacts import set_recon
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        set_recon(job_id, payload.get("recon_backend") or payload.get("backend") or "triposr")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(store.get_job(job_id)))
+
+
+async def projects_pipeline(request: Request):
+    from memory import open_store
+    from artifacts import set_pipeline
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        set_pipeline(job_id, str(payload.get("pipeline") or payload.get("path") or ""))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(store.get_job(job_id)))
+
+
+async def loras_index(_request):
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from lora import list_loras
+    report = image_status()
+    items = report.get("loras") if isinstance(report, dict) else None
+    return JSONResponse({"loras": items if items is not None else list_loras()})
+
+
+async def loras_upload(request: Request):
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from lora import LORA_LIMIT, safe_lora_name
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        return JSONResponse({"error": "Choose a LoRA file"}, 422)
+    try:
+        name = safe_lora_name(upload.filename)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    folder = ROOT / "inputs" / "loras"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / name
+    size = 0
+    try:
+        with dest.open("wb") as handle:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > LORA_LIMIT:
+                    raise ValueError("LoRA files must be 512 MB or smaller")
+                handle.write(chunk)
+    except ValueError as exc:
+        dest.unlink(missing_ok=True)
+        return JSONResponse({"error": str(exc)}, 422)
+    if not size:
+        dest.unlink(missing_ok=True)
+        return JSONResponse({"error": "The LoRA file is empty"}, 422)
+    return JSONResponse({"name": name, "path": f"inputs/loras/{name}", "bytes": size}, 201)
+
+
+async def projects_lora(request: Request):
+    from memory import open_store
+    from artifacts import set_lora
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        set_lora(
+            job_id,
+            payload.get("lora") or payload.get("name") or "",
+            payload.get("lora_scale", payload.get("scale", 1.0)),
+            payload.get("lora_trigger") or payload.get("trigger") or "",
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(store.get_job(job_id)))
+
+
+async def projects_select_draft(request: Request):
+    from memory import open_store
+    from artifacts import select_draft
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        select_draft(job_id, payload.get("image") or "")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(open_store().get_job(job_id)))
+
+
+async def projects_handoff(request: Request):
+    from memory import open_store
+    from artifacts import project_parts, set_pipeline
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    parts = project_parts(job_id)
+    if not parts:
+        return JSONResponse({"error": "This project has no STL parts to refine yet"}, 422)
+    set_pipeline(job_id, "code-3d")
+    prompt = (
+        "Use code-3d and the Agentic CAD pipeline. Refine these parts from the image pipeline. "
+        "Inspect each STL first, keep the originals, and write adjusted files under outputs/. Parts: "
+        + ", ".join(parts)
+    )
+    try:
+        result = await run_job([{"role": "user", "content": prompt}], job_id=job_id, prompt=prompt, pipeline="code-3d", channel="cad")
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)[:800]}, 503)
+    result["parts"] = parts
+    return JSONResponse(result)
+
+
+async def projects_rename(request: Request):
+    from memory import open_store
+    payload = await request.json()
+    try:
+        job = open_store().rename_job(request.path_params["id"], payload.get("title") or payload.get("name") or "")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(job)
+
+
 async def complete(request: Request):
+    from memory import open_store
     payload = await request.json()
     messages = payload.get("messages") or []
     if payload.get("prompt"):
         messages = list(messages) + [{"role": "user", "content": str(payload["prompt"])}]
     if not messages:
         return JSONResponse({"error": "Send a prompt"}, 422)
+    job_id = str(payload.get("job_id") or "").strip()
+    if not job_id or not open_store().get_job(job_id):
+        return JSONResponse({"error": "Create or select a project before sending a design request"}, 422)
+    channel = str(payload.get("channel") or "cad").strip().lower()
+    from artifacts import design_request_allowed, load_state
+    state = load_state(job_id)
+    if channel == "pipeline":
+        pipeline = "text-image-3d"
+        from artifacts import select_draft
+        try:
+            select_draft(job_id, payload.get("image") or "")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 422)
+    else:
+        if not design_request_allowed(job_id):
+            return JSONResponse({
+                "error": "Design request is for Agentic CAD, or for refining parts from the image pipeline. Use the Image → 3D → PartCrafter form for Flux drafts.",
+            }, 422)
+        pipeline = None
+        channel = "cad"
+    from artifacts import append_conversation
+    user_text = str(payload.get("prompt") or (messages[-1].get("content") if messages else "") or "")
+    append_conversation(job_id, "user", user_text, channel=channel)
     try:
-        result = await run_job(messages, job_id=payload.get("job_id"), prompt=payload.get("prompt"))
+        result = await run_job(
+            messages,
+            job_id=job_id,
+            prompt=payload.get("prompt"),
+            pipeline=pipeline,
+            channel=channel,
+        )
     except Exception as exc:
+        append_conversation(job_id, "agent", str(exc)[:800], channel=channel)
         return JSONResponse({"error": str(exc)[:800]}, 503)
+    reply = result.get("reply") or result.get("error") or ""
+    if result.get("stage") or result.get("route"):
+        reply = f"Stage: {result.get('stage') or 'unset'}\nRoute: {result.get('route') or 'unset'}\n\n{reply}".strip()
+    append_conversation(job_id, "agent", reply, channel=channel)
+    result["conversation"] = __import__("artifacts").read_conversation(job_id)
     return JSONResponse(result)
 
 
@@ -125,6 +367,17 @@ async def start_pipeline(request: Request):
     payload = await request.json()
     try:
         data, code = pipeline_request("/jobs", payload, timeout=15)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)[:800]}, 503)
+    return JSONResponse(data, code)
+
+
+async def pipeline_action(request: Request):
+    key = request.path_params["id"]
+    action = request.path_params["action"]
+    payload = await request.json()
+    try:
+        data, code = pipeline_request(f"/jobs/{key}/{action}", payload, timeout=15)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     return JSONResponse(data, code)
@@ -139,8 +392,15 @@ async def pipeline_job(request: Request):
     return JSONResponse(data, code)
 
 
-async def outputs_index(_request):
-    return JSONResponse({"files": list_downloads(), "zip": "/download.zip"})
+async def outputs_index(request: Request):
+    from memory import open_store
+    job_id = str(request.query_params.get("job_id") or "").strip()
+    if job_id and not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    files = list_downloads(job_id) if job_id else []
+    zip_url = f"/download.zip?job_id={job_id}" if job_id else ""
+    output_dir = f"outputs/{job_id}" if job_id else ""
+    return JSONResponse({"files": files, "zip": zip_url, "job_id": job_id, "output_dir": output_dir})
 
 
 async def download_file(request: Request):
@@ -153,18 +413,23 @@ async def download_file(request: Request):
     return FileResponse(target, filename=target.name)
 
 
-async def download_zip(_request):
+async def download_zip(request: Request):
     import io
     import zipfile
+    job_id = str(request.query_params.get("job_id") or "").strip()
+    if not job_id:
+        return JSONResponse({"error": "Select a project before downloading outputs"}, 422)
+    from memory import open_store
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for item in list_downloads():
-            if item["path"].startswith("outputs/"):
-                archive.write(ROOT / item["path"], item["path"])
+        for item in list_downloads(job_id):
+            archive.write(ROOT / item["path"], item["path"])
     return Response(
         buffer.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=u1-pod-outputs.zip"},
+        headers={"Content-Disposition": f"attachment; filename=u1-{job_id}-outputs.zip"},
     )
 
 
@@ -218,6 +483,42 @@ async def inspect_uploaded(request: Request):
     return JSONResponse(report)
 
 
+async def models_index(_request):
+    return JSONResponse({"files": list_models()})
+
+
+async def markup_index(request: Request):
+    job_id = request.query_params.get("job_id") or ""
+    return JSONResponse(get_job(job_id) if job_id else {"items": []})
+
+
+async def markup_save(request: Request):
+    payload = await request.json()
+    try:
+        job = save_item(str(payload.get("job_id") or ""), payload.get("item") or payload)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(job)
+
+
+async def markup_delete(request: Request):
+    payload = await request.json()
+    try:
+        job = delete_item(str(payload.get("job_id") or ""), str(payload.get("id") or ""))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(job)
+
+
+async def markup_preview(request: Request):
+    payload = await request.json()
+    try:
+        report = apply_preview(str(payload.get("job_id") or ""), str(payload.get("id") or ""))
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)[:400]}, 422)
+    return JSONResponse(report)
+
+
 async def pipeline_image(request: Request):
     key = request.path_params["id"]
     try:
@@ -231,13 +532,30 @@ async def pipeline_image(request: Request):
 
 app = Starlette(routes=[
     Route("/", home),
+    Route("/markup.js", markup_script),
+    Route("/api/models", models_index),
+    Route("/api/markup", markup_index),
+    Route("/api/markup", markup_save, methods=["POST"]),
+    Route("/api/markup/delete", markup_delete, methods=["POST"]),
+    Route("/api/markup/preview", markup_preview, methods=["POST"]),
     Route("/api/status", status),
     Route("/api/mcp", inventory),
     Route("/api/skill", skill),
     Route("/api/prompts", prompts),
+    Route("/api/projects", projects_index),
+    Route("/api/projects", projects_create, methods=["POST"]),
+    Route("/api/projects/{id}", projects_rename, methods=["POST"]),
+    Route("/api/projects/{id}/pipeline", projects_pipeline, methods=["POST"]),
+    Route("/api/projects/{id}/recon", projects_recon, methods=["POST"]),
+    Route("/api/projects/{id}/handoff", projects_handoff, methods=["POST"]),
+    Route("/api/projects/{id}/draft", projects_select_draft, methods=["POST"]),
+    Route("/api/projects/{id}/lora", projects_lora, methods=["POST"]),
+    Route("/api/loras", loras_index),
+    Route("/api/loras", loras_upload, methods=["POST"]),
     Route("/api/chat", complete, methods=["POST"]),
     Route("/api/pipeline", start_pipeline, methods=["POST"]),
     Route("/api/pipeline/{id}/image", pipeline_image),
+    Route("/api/pipeline/{id}/{action}", pipeline_action, methods=["POST"]),
     Route("/api/pipeline/{id}", pipeline_job),
     Route("/api/outputs", outputs_index),
     Route("/api/upload", upload_stl, methods=["POST"]),

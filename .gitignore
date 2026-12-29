@@ -8,6 +8,8 @@ outputs/*
 .text/
 .cad/
 .partcrafter/
+.trellis/
+.cuda-shim/
 .vllm/
 data/*
 !data/.gitkeep

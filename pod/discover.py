@@ -17,6 +17,7 @@ DEFAULT_PORTS = (
     ("ollama", 11434),
     ("lm-studio", 1234),
     ("llama.cpp", 8080),
+    ("llama.cpp", 8081),
     ("vllm", 8000),
     ("localai", 8080),
     ("kobold", 5001),
