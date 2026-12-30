@@ -1,58 +1,108 @@
 """Small articulation-chart style illustrations for each joint in the catalog."""
+# Role: SVG thumbnails for the Joints tab and GET /joints/<id>.svg. Keys of
+# ICONS must match joint_catalog.JOINT_BY_ID; test_joints.py asserts that
+# every catalog id has an icon and that icon_svg returns an <svg> document.
+# These drawings are schematic, not the Manifold geometry in joint_build.py.
+# Canvas is 120×120 user units, Y down (SVG). Grey fills are body parts,
+# near-black fills are joint hardware, red strokes are motion arrows.
 import math
 
 K = "#1c1c1c"      # joint hardware
 G = "url(#g)"      # body parts
 R = "#d62828"      # motion
-W = "#f4f4f2"
+W = "#f4f4f2"      # icon background / pin holes
 
+
+# ---------------------------------------------------------------- SVG primitives
 
 def body(x, y, w, h, r=8):
+    """Rounded rectangle for a body part. x,y is the top-left in SVG units."""
+    # Fill is the shared grey gradient G. Stroke #8a8a8a matches gpath so
+    # body rectangles and custom body paths read as the same material.
+    # Default corner radius 8 is large enough to look like a limb end at
+    # the 120 px icon size.
     return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{G}" stroke="#8a8a8a" stroke-width="1"/>'
 
 
 def rect(x, y, w, h, r=2, f=K):
+    """Filled rectangle, default hardware colour. Used for pins, plates, bars."""
+    # Default fill K is near-black hardware. Callers pass "#5d5d5d" for a
+    # mid-grey block that sits inside a body, as butterfly and drop_hip do.
+    # Default rx=2 keeps pins slightly rounded without looking like body().
     return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{f}"/>'
 
 
 def circ(x, y, r, f=K):
+    """Filled circle. Default hardware colour; pass W for a pin hole."""
+    # Used for balls, pin heads and wheel hubs. hole() is the light variant.
     return f'<circle cx="{x}" cy="{y}" r="{r}" fill="{f}"/>'
 
 
 def hole(x, y, r=3.2):
+    """Light disc that reads as a pin hole through dark hardware."""
+    # 3.2 user units is the default bore drawn on hinge, disc and rocker
+    # icons. Larger holes (disc_hinge 6, ratchet 5) pass an explicit radius.
     return circ(x, y, r, W)
 
 
 def path(d, f=K, extra=""):
+    """Filled SVG path. extra is inserted as raw attributes (already a string)."""
+    # extra is concatenated after fill, so callers must include a leading
+    # space if they pass attributes. gpath uses that for the body stroke.
     return f'<path d="{d}" fill="{f}" {extra}/>'
 
 
 def gpath(d):
+    """Body-coloured path with the same grey stroke as body()."""
+    # Used when a body part is not a rounded rectangle: cups, saddles,
+    # snap housings, dovetail channels.
     return path(d, G, 'stroke="#8a8a8a" stroke-width="1"')
 
 
 def line(d, c=R, w=2.4, arrow=True, both=False):
+    """Motion stroke. arrow adds an end marker; both adds a start marker too."""
+    # Default colour R is the red motion arrow. four_bar and living_hinge
+    # pass K and arrow=False to draw structural links instead of motion.
+    # Marker id "a" is defined once in DEFS and reused by every icon.
     m = ' marker-end="url(#a)"' if arrow else ""
     m += ' marker-start="url(#a)"' if both else ""
     return f'<path d="{d}" fill="none" stroke="{c}" stroke-width="{w}" stroke-linecap="round"{m}/>'
 
 
 def spin(x, y, rx=22, ry=6):
+    """Flattened ellipse arc suggesting rotation about a vertical axis."""
+    # Arc from (x-rx, y) to (x+rx, y-1) with radii rx, ry. The 1 mm Y nudge
+    # on the end point keeps the SVG arc from collapsing to a straight line.
+    # large-arc=1 and sweep=0 draw the long way around the flattened ellipse.
     return line(f"M{x - rx} {y} A{rx} {ry} 0 1 0 {x + rx} {y - 1}")
 
 
 def swing(x, y, r=26, a0=-50, a1=50):
+    """Double-headed arc from angle a0 to a1, 0° pointing up the page.
+
+    Angles are degrees. The large-arc flag is set when the sweep exceeds 180°.
+    """
+    # 0° is up the page because SVG Y grows downward: y - r*cos(a). Positive
+    # angles swing toward +X. both=True puts arrowheads on both ends so the
+    # joint reads as able to move either way.
     pt = lambda a: (x + r * math.sin(math.radians(a)), y - r * math.cos(math.radians(a)))
     (x0, y0), (x1, y1) = pt(a0), pt(a1)
     return line(f"M{x0:.1f} {y0:.1f} A{r} {r} 0 {1 if a1 - a0 > 180 else 0} 1 {x1:.1f} {y1:.1f}", both=True)
 
 
 def rot(a, x, y, inner):
+    """Rotate an SVG fragment by a degrees about (x, y)."""
+    # Used to pose a child limb at a typical bend: hinge 35°, ball_hinge 25°,
+    # drop_hip -30°. The pivot is usually the pin centre.
     return f'<g transform="rotate({a} {x} {y})">{inner}</g>'
 
 
 def cup(x, y, r=13):
     """Body socket opening downward around (x, y)."""
+    # Outer wall, inner cavity and a retaining lip so the ball reads as captured.
+    # o = r+9 is the outer half-width. i = r+2 is the cavity radius.
+    # lip = 0.8*i pinches the opening; low = 0.6*i is how far the mouth
+    # drops below the ball centre. The -4 on the top edge lifts the cup.
     o, i = r + 9, r + 2
     lip = round(i * 0.8, 1)
     low = round(i * 0.6, 1)
@@ -60,13 +110,22 @@ def cup(x, y, r=13):
 
 
 def gear(x, y, r, n=12):
+    """Toothed polygon for the ratchet icon. n teeth, 4 samples per tooth."""
+    # Default 12 teeth matches the Manifold ratchet builder's tooth count.
+    # Samples 1 and 2 of each group of 4 sit on the outer radius r; 0 and 3
+    # sit on 0.8*r, giving each tooth a flat top rather than a sharp spike.
     pts = []
     for i in range(n * 4):
         a = 2 * math.pi * i / (n * 4)
+        # Two of every four samples sit on the outer radius so each tooth has width.
         rr = r if i % 4 in (1, 2) else r * 0.8
         pts.append(f"{x + rr * math.cos(a):.1f},{y + rr * math.sin(a):.1f}")
     return f'<polygon points="{" ".join(pts)}" fill="{K}"/>'
 
+
+# ---------------------------------------------------------------- catalog drawings
+# Each value is an SVG fragment in the 120×120 viewBox. Order follows the
+# catalog families only loosely; lookup is by joint id.
 
 ICONS = {
     "ball": cup(60, 46, 14) + body(44, 86, 32, 24) + rect(55, 56, 10, 34) + circ(60, 48, 13) + swing(60, 48, 40, 105, 145) + swing(60, 48, 40, 215, 255),
@@ -97,6 +156,7 @@ ICONS = {
     "magnet": body(30, 12, 60, 36, 6) + body(30, 74, 60, 36, 6) + rect(46, 38, 28, 10, 1) + rect(46, 74, 28, 10, 1) + line("M52 68 V56 M68 68 V56") + line("M98 70 Q108 61 98 52", arrow=False),
 }
 
+# Shared gradient for body fills and the red arrow marker used by line().
 DEFS = (f'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2e2e0"/>'
         f'<stop offset="1" stop-color="#a9a9a7"/></linearGradient>'
         f'<marker id="a" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">'
@@ -104,5 +164,14 @@ DEFS = (f'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset=
 
 
 def icon_svg(kind):
+    """Wrap one catalog drawing as a standalone 120×120 SVG document.
+
+    Inputs: joint id that must exist in ICONS.
+    Outputs: SVG string with xmlns, rounded background and DEFS.
+    Side effects: none. Raises KeyError for an unknown kind.
+    """
+    # viewBox 0 0 120 120 matches the drawing coordinates used by every
+    # helper. rx=10 on the background rect rounds the thumbnail. DEFS must
+    # come first so url(#g) and url(#a) resolve inside the fragment.
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">{DEFS}'
             f'<rect width="120" height="120" rx="10" fill="{W}"/>{ICONS[kind]}</svg>')

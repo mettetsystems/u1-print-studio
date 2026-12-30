@@ -1,11 +1,30 @@
 #!/usr/bin/env bash
 # make install wizard: image, local models, and optional GPU components.
+# Role: choose Podman or Docker, discover local model endpoints, decide whether
+# VRAM is sufficient for GPU installs, optionally locate an Orca binary and a
+# GGUF sidecar, build localhost/u1-design-local:offline, run selected GPU setup
+# scripts, then write pod/runtime.json and pod/pod.generated.yaml.
+# Invoked by `make install` and by setup-gpu-stack.sh (which sets U1_INSTALL_YES=1).
+# U1_POD_IMAGE overrides the image tag. U1_INSTALL_GPU=0 skips GPU questions.
+# U1_INSTALL_YES=1 or a non-TTY stdin makes ask() return the default.
+# ORCA_BIN, if executable, is preferred over a filesystem search.
+# U1_MODEL_GGUF skips the runtime.json GGUF picker.
+# Does not install TRELLIS.2; that remains `make setup-trellis`.
+# Does not start the pod; the user runs `make pod` afterwards.
 set -euo pipefail
+# -e exits on the first failing command. -u treats unset variables as errors.
+# pipefail makes a pipeline fail if any stage fails, not only the last command.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Resolve the repository root from this script's directory so make can invoke
+# the wizard from any working directory, then stay there for relative paths.
 cd "$ROOT"
 
+# Default tag matches make pod-build. U1_POD_IMAGE lets a caller rebuild under
+# a different local name without editing this script.
 IMAGE="${U1_POD_IMAGE:-localhost/u1-design-local:offline}"
 RUNTIME=""
+# Podman is preferred because make pod-build and pod/run.sh also prefer it.
+# Docker is the fallback builder. Neither runtime is started here.
 if command -v podman >/dev/null; then
   RUNTIME=podman
 elif command -v docker >/dev/null; then
@@ -15,18 +34,30 @@ else
   exit 1
 fi
 
+# Prompt helper. Inputs: prompt text, default answer. Output: the chosen string
+# on stdout. Side effect: may read a line from the terminal. Non-interactive
+# runs echo the default and return.
 ask() {
+  # prompt is shown only on a TTY. default is returned for empty replies and
+  # for non-interactive runs (setup-gpu-stack.sh sets U1_INSTALL_YES=1).
   local prompt="$1" default="$2" reply=""
+  # stdin not a terminal, or U1_INSTALL_YES=1: skip read and keep the default.
+  # That keeps CI and setup-gpu-stack.sh from blocking on prompts.
   if [[ ! -t 0 || "${U1_INSTALL_YES:-}" == 1 ]]; then
     echo "$default"
     return
   fi
+  # -r keeps backslashes. A failed read (EOF) is ignored so the default still
+  # prints. The chosen string is echoed for command substitution in yesno().
   read -r -p "$prompt [$default] " reply || true
   echo "${reply:-$default}"
 }
 
+# True when ask() returns a string starting with Y or y.
 yesno() {
   local answer
+  # yesno treats any answer whose first letter is Y or y as true. Other text,
+  # including an empty reply that became the default, follows that default.
   answer="$(ask "$1" "$2")"
   [[ "$answer" =~ ^[Yy] ]]
 }
@@ -36,8 +67,14 @@ echo "This builds the local skill image, seeks model endpoints, and can install 
 echo
 
 echo "Seeking local model endpoints"
+# Writes pod/runtime.json. Failure is ignored so the wizard can still build.
+# --save writes pod/runtime.json. || true lets the wizard continue if probing
+# fails, because the image can still be built without a live model endpoint.
 python3 pod/discover.py --save || true
 
+# gpu_assign.assign() lists GPUs; sufficient() is true when the largest card
+# has >= 16000 MB, or the largest has >= 8000 MB and the total is >= 20000 MB.
+# First printed line is "sufficient" or "insufficient"; remaining lines name GPUs.
 GPU_REPORT="$(python3 - <<'PY'
 from gpu_assign import assign, sufficient
 info = assign()
@@ -50,20 +87,30 @@ else:
         print(f"{gpu['name']} ({gpu['memory_mb']} MB)")
 PY
 )"
+# The Python helper prints sufficient or insufficient as the first line.
+# Remaining lines are GPU names and VRAM, printed next for the operator.
 GPU_OK="$(printf '%s\n' "$GPU_REPORT" | head -n 1)"
 echo "Detected GPUs:"
 printf '%s\n' "$GPU_REPORT" | tail -n +2
 echo
 
+# These flags stay 0 unless the operator accepts the matching yes/no prompt.
+# INSTALL_GPU is the parent switch; the four component flags are independent.
 INSTALL_GPU=0
 INSTALL_TEXT=0
 INSTALL_IMAGE=0
 INSTALL_PARTS=0
 INSTALL_VLLM=0
 
+# GPU questions only when VRAM is sufficient and U1_INSTALL_GPU is not 0.
+# Each component defaults to yes. Declining the first question skips all four.
+# U1_INSTALL_GPU=0 is an explicit skip used when the caller already installed
+# GPU pieces or wants a CPU-only skill image.
 if [[ "${U1_INSTALL_GPU:-}" == 0 ]]; then
   echo "GPU component install skipped by U1_INSTALL_GPU=0"
 elif [[ "$GPU_OK" == sufficient ]]; then
+  # Declining this parent question leaves INSTALL_GPU=0 and skips all four scripts.
+  # Accepting it still asks each component separately, each defaulting to yes.
   if yesno "Install GPU components for text-to-image, 3D reconstruction, PartCrafter and vLLM?" "Y"; then
     INSTALL_GPU=1
     yesno "  Install text-to-image environment?" "Y" && INSTALL_TEXT=1
@@ -75,14 +122,27 @@ else
   echo "Local VRAM is not sufficient for the GPU pipeline. The skill will use code-to-3D."
 fi
 
+# Prefer ORCA_BIN. Otherwise search common user and system locations for an
+# Orca or Snapmaker Orca binary or AppImage. Empty means files-only slicing.
 ORCA_HOST=""
+# An executable ORCA_BIN wins over the filesystem search so a known binary
+# can be staged without depending on find order.
 if [[ -n "${ORCA_BIN:-}" && -x "${ORCA_BIN}" ]]; then
   ORCA_HOST="$ORCA_BIN"
 else
+  # Search user and system prefixes for Orca or Snapmaker Orca names and AppImages.
+  # head -n 1 keeps the first match. find errors are discarded; || true keeps set -e
+  # from aborting when find itself returns non-zero.
   ORCA_HOST="$(find "$HOME/.local" "$HOME/Applications" /opt /usr/local -type f \( -iname 'orca-slicer' -o -iname 'Snapmaker_Orca*' -o -iname '*OrcaSlicer*.AppImage' \) 2>/dev/null | head -n 1 || true)"
 fi
 
+# Sidecar GGUF: use U1_MODEL_GGUF if set. Otherwise, if discover.py did not
+# select a live endpoint, pick the first runtime.json GGUF that is at most
+# 20e9 bytes. If an endpoint was selected, the Python helper exits without
+# printing and GGUF stays empty.
 GGUF="${U1_MODEL_GGUF:-}"
+# Only consult runtime.json when U1_MODEL_GGUF was empty. The helper exits
+# without printing when discover.py already selected a live endpoint.
 if [[ -z "$GGUF" ]]; then
   GGUF="$(python3 - <<'PY'
 import json
@@ -97,6 +157,7 @@ PY
 )"
 fi
 
+# Default is to build. Declining leaves any existing local tag unchanged.
 if yesno "Build the local skill image $IMAGE?" "Y"; then
   echo "Building $IMAGE with $RUNTIME"
   "$RUNTIME" build -t "$IMAGE" -f pod/Containerfile .
@@ -104,6 +165,8 @@ else
   echo "Skipping image build"
 fi
 
+# GPU installs run on the host, not inside the image. setup-python.sh first,
+# then the selected component scripts. INSTALL_IMAGE uses setup.sh (TripoSR).
 if [[ "$INSTALL_GPU" == 1 ]]; then
   echo "Installing selected GPU components"
   bash setup-python.sh
@@ -113,6 +176,16 @@ if [[ "$INSTALL_GPU" == 1 ]]; then
   [[ "$INSTALL_VLLM" == 1 ]] && bash setup-vllm.sh
 fi
 
+# Merge image tag, GGUF sidecar path, and Orca host path into runtime.json,
+# then write a hostNetwork Pod YAML. The Python body is a quoted heredoc.
+# Studio always mounts inputs, outputs, and data. Optional gguf and orca
+# hostPath volumes are files. If a GGUF exists and discover.py selected no
+# endpoint, a second container with U1_ROLE=model is added. U1_MODEL_URL is
+# the selected endpoint base_url, or empty. run.sh later rewrites that URL
+# from sandbox.json after model_boot.py.
+# Pass root, image tag, GGUF path and Orca path as argv. The quoted heredoc
+# body is Python and cannot receive comments; notes stay above this call.
+# That helper merges runtime.json and writes pod/pod.generated.yaml.
 python3 - "$ROOT" "$IMAGE" "$GGUF" "$ORCA_HOST" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -203,6 +276,7 @@ PY
 echo
 echo "Install wizard finished"
 echo "Local skill image: $IMAGE"
+# Summarize the selected endpoint, sidecar GGUF, and Orca path for the user.
 python3 - <<'PY'
 import json
 from pathlib import Path

@@ -1,4 +1,27 @@
-"""Check for an RTX 5090, start vLLM with Qwen3-32B Q4_K_M, or prompt for a frontier API key."""
+"""Check for an RTX 5090, start vLLM with Qwen3-32B Q4_K_M, or prompt for a frontier API key.
+
+Role: host-side model bootstrap for the disconnected pod. Invoked by pod/run.sh
+(`make pod` / `make pod-dev`) before the Pod YAML is patched and played.
+Prints a JSON boot report on stdout.
+
+Local path: gpu_assign.find_5090 requires a card whose name contains 5090 and
+at least 24000 MB. Then find_qwen_gguf locates Qwen3-32B-Q4_K_M.gguf, or in
+developer mode (U1_DEV) find_dev_gguf locates Qwen2.5-7B-Instruct. start_local_model
+tries vLLM from .vllm (running setup-vllm.sh if needed) and falls back to llama.cpp.
+Developer mode skips vLLM and starts llama.cpp directly.
+
+Frontier path: if there is no suitable 5090, no GGUF, or the local runtime fails,
+prompt_frontier reads or writes .u1-frontier.json (mode 0600) or uses
+U1_FRONTIER_API_KEY / U1_FRONTIER_URL / U1_FRONTIER_MODEL.
+
+Always writes pod/sandbox.json without the API key. run.sh mounts that file and
+rewrites U1_MODEL_URL from sandbox.json endpoint. stop.sh kills pid files
+/tmp/u1-vllm.pid and /tmp/u1-llama.pid and matches llama/vLLM on port 8081.
+
+Environment: U1_VLLM_PORT, U1_MODEL_URL, U1_QWEN_GGUF, U1_QWEN_TOKENIZER,
+U1_VLLM_MAX_LEN, U1_LLAMA_SLEEP_IDLE, U1_DEV, U1_LLAMA_CTX, LLAMA_SERVER,
+CUDA_VISIBLE_DEVICES (set per start to the 5090 UUID).
+"""
 import getpass
 import json
 import os
@@ -22,6 +45,13 @@ LLAMA_META = Path("/tmp/u1-llama.json")
 
 
 def model_port():
+    """Choose the loopback port for the local chat runtime.
+
+    Inputs: U1_VLLM_PORT if it is all digits; otherwise the port parsed from
+    U1_MODEL_URL (http:// is prepended when the scheme is missing).
+    Output: integer port, default 8081.
+    Side effects: none.
+    """
     raw = os.environ.get("U1_VLLM_PORT", "").strip()
     if raw.isdigit():
         return int(raw)
@@ -34,10 +64,19 @@ def model_port():
     return 8081
 
 
+# Resolved once at import so every helper talks to the same port.
 VLLM_PORT = model_port()
 
 
 def find_qwen_gguf():
+    """Locate the chat GGUF used for local serving.
+
+    Inputs: U1_QWEN_GGUF if that path is a file; otherwise developer mode
+    delegates to find_dev_gguf(). Production search roots are the Hugging Face
+    Qwen3-32B-GGUF caches, ROOT/models, and ~/.cache/llama.cpp.
+    Output: resolved Path to Qwen3-32B-Q4_K_M.gguf larger than 1e9 bytes, or None.
+    Side effects: filesystem reads only.
+    """
     env = os.environ.get("U1_QWEN_GGUF", "").strip()
     if env and Path(env).is_file():
         return Path(env)
@@ -60,6 +99,14 @@ def find_qwen_gguf():
 
 
 def find_dev_gguf():
+    """Locate a Qwen2.5-7B-Instruct Q4_K_M GGUF for developer mode.
+
+    Inputs: none. Search roots match find_qwen_gguf but under the 7B cache names.
+    Accepted filenames include a split first shard.
+    Output: Path larger than 1e8 bytes, or None. Split shards keep the original
+    path (not resolve()) so llama.cpp can open the sibling shard beside it.
+    Side effects: filesystem reads only.
+    """
     roots = [
         Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF",
         Path("/run/media/ojoseph/git-repo/dev-data/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF"),
@@ -84,6 +131,14 @@ def find_dev_gguf():
 
 
 def find_tokenizer():
+    """Choose a tokenizer path or Hub id for vLLM --tokenizer / --hf-config-path.
+
+    Inputs: U1_QWEN_TOKENIZER if that path exists; else ROOT/models/Qwen3-32B
+    when tokenizer.json or tokenizer_config.json is present; else the first
+    Hugging Face snapshot of Qwen/Qwen3-32B that has tokenizer_config.json.
+    Output: filesystem path string, or the Hub id "Qwen/Qwen3-32B".
+    Side effects: filesystem reads only. Does not download.
+    """
     env = os.environ.get("U1_QWEN_TOKENIZER", "").strip()
     if env and Path(env).exists():
         return env
@@ -99,6 +154,12 @@ def find_tokenizer():
 
 
 def vllm_bin():
+    """Return the venv vLLM console script if it exists.
+
+    Inputs: none. Looks only at ROOT/.vllm/bin/vllm, not PATH.
+    Output: path string or None.
+    Side effects: none.
+    """
     local = ROOT / ".vllm/bin/vllm"
     if local.is_file():
         return str(local)
@@ -106,6 +167,14 @@ def vllm_bin():
 
 
 def llama_bin():
+    """Find a llama.cpp server binary.
+
+    Inputs: LLAMA_SERVER, then ~/.llama-app/llama, then llama-server, then llama.
+    A candidate that is an executable file is returned as-is. Otherwise
+    `bash -lc command -v` is used so login PATH is visible.
+    Output: path or command string, or None.
+    Side effects: may spawn bash.
+    """
     env = os.environ.get("LLAMA_SERVER", "").strip()
     candidates = [
         env,
@@ -126,6 +195,13 @@ def llama_bin():
 
 
 def vllm_ready():
+    """Probe whether something on VLLM_PORT answers GET /v1/models with HTTP 200.
+
+    Inputs: none. Uses the module-level VLLM_PORT.
+    Output: True on success, False on any error or timeout (1.5 s).
+    Side effects: one loopback HTTP request. The name is historical; llama.cpp
+    is probed the same way.
+    """
     try:
         with urlopen(f"http://127.0.0.1:{VLLM_PORT}/v1/models", timeout=1.5) as response:
             return response.status == 200
@@ -134,6 +210,12 @@ def vllm_ready():
 
 
 def served_model_id():
+    """Read the first model id from GET /v1/models on VLLM_PORT.
+
+    Inputs: none.
+    Output: id, name, or model field of the first entry, or "" on failure.
+    Side effects: one loopback HTTP request.
+    """
     try:
         with urlopen(f"http://127.0.0.1:{VLLM_PORT}/v1/models", timeout=1.5) as response:
             data = json.loads(response.read().decode("utf-8", "replace") or "{}")
@@ -146,6 +228,13 @@ def served_model_id():
 
 
 def stop_local_model():
+    """SIGTERM the processes recorded in the vLLM and llama pid files.
+
+    Inputs: none. Reads PIDFILE and LLAMA_PID.
+    Output: none.
+    Side effects: kill and killpg with signal 15, unlink the pid files, then
+    poll vllm_ready() up to 20 times at 0.25 s. Errors are swallowed.
+    """
     for path in (PIDFILE, LLAMA_PID):
         if not path.is_file():
             continue
@@ -166,6 +255,20 @@ def stop_local_model():
 
 
 def start_llama(gpu, gguf):
+    """Start llama.cpp as an OpenAI-compatible server on VLLM_PORT.
+
+    Inputs: gpu dict with uuid (from find_5090); gguf Path to the model file.
+    Output: dict with started, url, runtime "llama.cpp", and pid when newly started.
+    Side effects: may call stop_local_model(); sets CUDA_VISIBLE_DEVICES to the
+    5090 UUID; truncates LOG; Popen with start_new_session; writes PIDFILE,
+    LLAMA_PID, and LLAMA_META; waits up to 180 s for /v1/models.
+    Flags: --alias from u1_dev.chat_alias(), --gpu-layers 99, --flash-attn on,
+    --ctx-size from llama_ctx(), --jinja, --sleep-idle-seconds from
+    U1_LLAMA_SLEEP_IDLE (default 5). The command always inserts the `serve`
+    subcommand after the binary name.
+    If a server is already ready and its model id is empty or equals chat_alias(),
+    returns without starting. A different ready model is stopped first.
+    """
     binary = llama_bin()
     if not binary:
         raise RuntimeError("llama.cpp is not installed for the Qwen3-32B fallback.")
@@ -206,6 +309,14 @@ def start_llama(gpu, gguf):
 
 
 def start_local_model(gpu, gguf):
+    """Start the local chat runtime for the detected 5090.
+
+    Inputs: gpu dict, gguf Path.
+    Output: start_llama or start_vllm report, with runtime set.
+    Side effects: developer mode prints and calls start_llama only. Production
+    tries start_vllm; on any exception prints the error and falls back to
+    start_llama with the same GGUF.
+    """
     if dev_enabled():
         print("Developer mode: starting Qwen2.5-7B-Instruct instead of Qwen3-32B.")
         return start_llama(gpu, gguf)
@@ -220,6 +331,19 @@ def start_local_model(gpu, gguf):
 
 
 def start_vllm(gpu, gguf):
+    """Start vLLM serving the Qwen3-32B GGUF on VLLM_PORT.
+
+    Inputs: gpu dict with uuid; gguf Path.
+    Output: dict with started False if already ready, otherwise started True,
+    url, and pid.
+    Side effects: if .vllm/bin/vllm is missing, runs bash setup-vllm.sh (network
+    install). Pins CUDA_VISIBLE_DEVICES. Sets VLLM_SERVER_DEV_MODE=1 so sleep
+    mode endpoints exist. Truncates LOG, Popen start_new_session, writes PIDFILE,
+    waits up to 180 s.
+    Flags: --tokenizer and --hf-config-path from find_tokenizer(),
+    --served-model-name Qwen3-32B-Q4_K_M, --max-model-len from U1_VLLM_MAX_LEN
+    (default 8192), --enable-sleep-mode so gpu_coord.py can sleep Qwen in RAM.
+    """
     binary = vllm_bin()
     if not binary:
         subprocess.run(["bash", str(ROOT / "setup-vllm.sh")], cwd=ROOT, check=True)
@@ -255,6 +379,13 @@ def start_vllm(gpu, gguf):
 
 
 def save_frontier(api_key, base_url, model):
+    """Persist frontier credentials for later pod starts.
+
+    Inputs: api_key, base_url (trailing slash stripped), model name.
+    Output: the payload dict that was written.
+    Side effects: writes ROOT/.u1-frontier.json and chmod 0600. Git ignores
+    that file. run.sh mounts it into the studio container.
+    """
     payload = {
         "base_url": base_url.rstrip("/"),
         "model": model,
@@ -266,6 +397,14 @@ def save_frontier(api_key, base_url, model):
 
 
 def load_frontier():
+    """Load saved or environment frontier settings without prompting.
+
+    Inputs: .u1-frontier.json if present; else U1_FRONTIER_API_KEY plus optional
+    U1_FRONTIER_URL (default https://api.openai.com) and U1_FRONTIER_MODEL
+    (default gpt-4.1).
+    Output: dict with base_url, model, api_key, or None.
+    Side effects: may read the JSON file.
+    """
     if FRONTIER.is_file():
         return json.loads(FRONTIER.read_text(encoding="utf-8"))
     key = os.environ.get("U1_FRONTIER_API_KEY", "").strip()
@@ -279,6 +418,14 @@ def load_frontier():
 
 
 def prompt_frontier():
+    """Return frontier settings, prompting on a TTY when nothing is stored.
+
+    Inputs: load_frontier(); stdin TTY; U1_FRONTIER_* environment variables.
+    Output: dict with base_url, model, api_key.
+    Side effects: may print, read a hidden key via getpass, read URL and model
+    from stdin, and call save_frontier. Raises RuntimeError when no key can be
+    obtained.
+    """
     existing = load_frontier()
     if existing:
         return existing
@@ -294,6 +441,15 @@ def prompt_frontier():
 
 
 def write_sandbox(report):
+    """Write the non-secret sandbox record consumed by run.sh and the studio.
+
+    Inputs: boot report with mode, optional vllm.url, optional frontier.base_url
+    and frontier.model.
+    Output: the safe dict that was written.
+    Side effects: writes pod/sandbox.json. mode vllm is recorded even when the
+    runtime was llama.cpp, because boot() sets mode to "vllm" for any local start.
+    served_model is chat_alias() in local mode. The API key is omitted.
+    """
     path = ROOT / "pod" / "sandbox.json"
     safe = {
         "sandbox": "pod",
@@ -310,6 +466,15 @@ def write_sandbox(report):
 
 
 def boot():
+    """Choose a local 5090 runtime or a frontier endpoint and record the sandbox.
+
+    Inputs: list_gpus / find_5090; find_qwen_gguf; start_local_model; prompt_frontier.
+    Output: report dict with gpus, gpu_5090, mode, sandbox, and either vllm or
+    frontier plus sandbox_record. local_error is set when the local path fails.
+    Side effects: may start vLLM or llama.cpp, may prompt and write
+    .u1-frontier.json, always writes pod/sandbox.json on success paths that
+    return. Prints local failure messages.
+    """
     gpus = list_gpus()
     gpu = find_5090(gpus)
     report = {"gpus": gpus, "gpu_5090": gpu, "mode": None, "sandbox": "pod"}

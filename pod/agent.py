@@ -1,4 +1,19 @@
-"""Tool-calling loop against a local OpenAI-compatible model and in-pod MCP servers."""
+"""Tool-calling loop against a local OpenAI-compatible model and in-pod MCP servers.
+
+graph.run_code_3d calls chat() for Agentic CAD turns. app.py uses
+list_mcp_tools() and skill_text() for status pages, and complete_json()
+when the Joints tab sends written guidance. MCP servers are listed in
+pod/mcp.json and started over stdio for each inventory or tool call.
+
+The loop prefers native OpenAI tool_calls. If the endpoint rejects tools,
+it retries with a smaller tool set (developer mode) and then with a JSON
+fallback protocol. Memory tools (memory_read/write/search/forget) are
+handled in-process against memory.py; other tools go through call_mcp.
+
+GPU occupancy for Qwen is taken through gpu_coord.remote_occupy so Flux
+or PartCrafter can sleep the chat model. complete_text writes Flux briefs
+for graph.run_pipeline_stage via draft_brief().
+"""
 import asyncio
 import json
 import os
@@ -15,12 +30,26 @@ ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).reso
 SKILL = ROOT / ".agents/skills/u1-design-local/SKILL.md"
 HUMANOID = ROOT / ".agents/skills/u1-design/humanoid.md"
 MCP = Path(__file__).resolve().parent / "mcp.json"
+# Hard cap on model/tool round-trips in one chat() call.
 MAX_TURNS = 10
 
 
+# ---------------------------------------------------------------------------
+# Routing, skill text and MCP server list
+# ---------------------------------------------------------------------------
+
 def pipeline_route():
+    """Ask the pipeline service which modeling path it recommends.
+
+    GET http://127.0.0.1:47833/status, returning data["route"] or the whole
+    body. If the service is down, fall back to gpu_assign.route() on the
+    host. If that also fails, return code-3d with the error as the reason.
+    graph.current_route and image_review_ready consume this dict.
+    """
     from urllib.request import urlopen
     try:
+        # pipeline_route asks the pipeline service first. Timeout is 3 seconds.
+        # The return is data["route"] when present, otherwise the whole body.
         with urlopen("http://127.0.0.1:47833/status", timeout=3) as response:
             data = json.loads(response.read().decode("utf-8", "replace"))
             return data.get("route") or data
@@ -34,6 +63,10 @@ def pipeline_route():
 
 
 def skill_text():
+    """Load the local design skill, appending the humanoid guide when present.
+
+    app.skill serves this as JSON. build_system passes it to prompts.chat_system.
+    """
     text = SKILL.read_text(encoding="utf-8")
     if HUMANOID.is_file():
         text += "\n\n# Bundled figure workflow\n\n" + HUMANOID.read_text(encoding="utf-8")
@@ -41,6 +74,14 @@ def skill_text():
 
 
 def load_servers():
+    """Parse mcp.json into {name, command} rows with python and relative scripts resolved.
+
+    The token "python" is replaced with U1_PYTHON or sys.executable. Relative
+    script paths are resolved against ROOT so the pod can start servers from
+    any cwd.
+    """
+    # load_servers replaces the token python with U1_PYTHON or sys.executable
+    # and resolves relative script paths against ROOT.
     data = json.loads(MCP.read_text(encoding="utf-8"))
     servers = []
     python = os.environ.get("U1_PYTHON", sys.executable)
@@ -54,6 +95,15 @@ def load_servers():
 
 
 async def list_mcp_tools():
+    """Start each MCP server, list its tools, and shut it down.
+
+    Returns a list of {"name", "ok", "tools", optional "error"}. Each tool
+    name is qualified as "server__tool" so the model can address it. A
+    server that fails to start is recorded with ok=False and an empty tool
+    list rather than aborting the inventory. app.status and chat() call this.
+    """
+    # list_mcp_tools starts each server, lists tools, and shuts it down.
+    # A server that fails to start is recorded with ok=False rather than aborting.
     inventory = []
     for server in load_servers():
         params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
@@ -78,9 +128,19 @@ async def list_mcp_tools():
 
 
 async def call_mcp(qualified, arguments, job_id=None):
+    """Run one MCP tool in a fresh stdio session and return a JSON-like result.
+
+    qualified is "server__tool". job_id is passed as U1_JOB_ID so workspace
+    tools can write into the current project. Prefers structuredContent,
+    then JSON-parsed text, then {"text": ...}, then {"ok": True}.
+    Tool errors raise RuntimeError after the client context exits so the
+    MCP error text is not lost to a cleanup exception.
+    """
     server_name, tool_name = qualified.split("__", 1)
     server = next(item for item in load_servers() if item["name"] == server_name)
+    # Tool sessions also force U1_ROOT and U1_OFFLINE.
     env = {**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"}
+    # Workspace tools use U1_JOB_ID to rewrite outputs/ into the project folder.
     if job_id:
         env["U1_JOB_ID"] = str(job_id)
     params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
@@ -90,6 +150,7 @@ async def call_mcp(qualified, arguments, job_id=None):
             await client.initialize()
             result = await client.call_tool(tool_name, arguments or {})
     # Raise outside the client context so the tool's own message survives.
+    # Raise outside the client context so the tool's own message survives cleanup.
     if result.isError:
         raise RuntimeError(" ".join(getattr(c, "text", str(c)) for c in result.content)[:2000])
     if result.structuredContent:
@@ -103,11 +164,19 @@ async def call_mcp(qualified, arguments, job_id=None):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# OpenAI tool schema mapping
+# ---------------------------------------------------------------------------
+
 def openai_name(name):
+    """OpenAI function names cannot contain hyphens; MCP server names can."""
     return name.replace("-", "_")
 
 
 def openai_tools(inventory):
+    """Convert the MCP inventory into OpenAI chat-completions tool objects."""
+    # openai_tools converts the MCP inventory into chat-completions tool objects.
+    # The description is prefixed with the server name.
     tools = []
     for server in inventory:
         for tool in server["tools"]:
@@ -123,6 +192,14 @@ def openai_tools(inventory):
 
 
 def original_tool_name(inventory, name):
+    """Map an OpenAI function name back to the qualified MCP or memory tool.
+
+    Hyphen-to-underscore is reversed via the inventory. Memory tools are
+    registered under memory_read etc. and mapped to memory__read.
+    Unknown names are returned unchanged.
+    """
+    # original_tool_name reverses hyphen-to-underscore via the inventory.
+    # Memory tools map memory_read to memory__read, and likewise for the others.
     lookup = {openai_name(tool["name"]): tool["name"] for server in inventory for tool in server["tools"]}
     lookup.update({
         "memory_read": "memory__read",
@@ -133,6 +210,7 @@ def original_tool_name(inventory, name):
     return lookup.get(name, name)
 
 
+# In-process tools advertised alongside MCP tools when not in compact mode.
 MEMORY_TOOLS = [
     {
         "type": "function",
@@ -186,9 +264,17 @@ MEMORY_TOOLS = [
 
 
 def call_memory(store, job_id, name, arguments):
+    """Dispatch memory__read/search/write/forget against the current job store.
+
+    Returns a dict the model can read as a tool result. Unknown names raise
+    ValueError. write uses exact=True unless the model passes exact.
+    """
+    # call_memory dispatches memory__read/search/write/forget. Unknown names raise.
+    # write uses exact=True unless the model passes exact.
     arguments = arguments or {}
     if name == "memory__read":
         return {"job_id": job_id, "summary": store.summary(job_id), "records": store.read(job_id)}
+    # search uses the query argument, defaulting to empty.
     if name == "memory__search":
         return {"job_id": job_id, "records": store.search(job_id, arguments.get("query", ""))}
     if name == "memory__write":
@@ -206,14 +292,30 @@ def call_memory(store, job_id, name, arguments):
     raise ValueError("Unknown memory tool")
 
 
+# ---------------------------------------------------------------------------
+# GPU occupancy and one-shot model completions
+# ---------------------------------------------------------------------------
+
 def gpu_session(role="qwen"):
+    """Context manager that asks the GPU coordinator to occupy `role`.
+
+    Default role is qwen for chat. remote_occupy lives in the repo-root
+    gpu_coord module, so ROOT is added to sys.path first.
+    """
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
+    # gpu_session asks the GPU coordinator to occupy role, default qwen for chat.
+    # ROOT is added to sys.path because gpu_coord lives at the repository root.
     from gpu_coord import remote_occupy
     return remote_occupy(role)
 
 
 def complete_text(prompt, endpoint=None):
+    """Run a one-shot Qwen completion and return the Flux brief text.
+
+    Discovers an endpoint if none is given. Holds the qwen GPU session for
+    the duration of _complete_text. Raises RuntimeError if no endpoint exists.
+    """
     import re
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
@@ -223,6 +325,11 @@ def complete_text(prompt, endpoint=None):
 
 
 def _complete_text(prompt, endpoint):
+    """POST a brief-writing chat completion and strip think tags.
+
+    Temperature 0.3. Empty content after stripping raises RuntimeError.
+    Caller must already hold the GPU session.
+    """
     import re
     data = post_chat(endpoint, {
         "model": endpoint.get("model") or "local",
@@ -240,6 +347,11 @@ def _complete_text(prompt, endpoint):
 
 
 def complete_json(prompt, endpoint=None):
+    """Ask the model for a JSON object, used by joint_plan.guide.
+
+    Requests response_format json_object at temperature 0.1. Returns the
+    stripped content with think tags removed; the caller parses JSON.
+    """
     import re
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
@@ -259,6 +371,13 @@ def complete_json(prompt, endpoint=None):
 
 
 def draft_brief(user_text, feedback="", previous="", packet=""):
+    """Build or revise a Flux subject brief from the request and artifacts.
+
+    With feedback, asks the model to revise the previous brief. Without it,
+    asks for an initial best-guess brief. packet is the artifacts.context_packet
+    text. If the model call fails, falls back to previous-or-request text,
+    appending the feedback when present. graph.run_pipeline_stage calls this.
+    """
     request = " ".join(str(user_text or "").split())
     artifact_note = f"\nCurrent job artifacts:\n{packet}" if packet else ""
     if feedback:
@@ -287,17 +406,23 @@ def draft_brief(user_text, feedback="", previous="", packet=""):
 
 
 def latest_user_text(messages):
+    """Return the last user message content, or "" if none."""
     for item in reversed(messages):
         if item.get("role") == "user":
             return str(item.get("content") or "")
     return ""
 
 
+# Tools kept when sandbox.json has "dev": true, to fit a smaller context window.
 COMPACT_TOOLS = {"inspect_stl", "adjust_stl", "boolean_stl", "add_joint", "locate_on_object", "joint_draft",
                  "list_joints", "write_file", "run_cadquery", "read_file", "import_stl", "export_stl"}
 
 
 def small_context():
+    """True when pod/sandbox.json marks developer mode ("dev": true).
+
+    Missing or invalid JSON is treated as full-context mode.
+    """
     try:
         return bool(json.loads((ROOT / "pod" / "sandbox.json").read_text(encoding="utf-8")).get("dev"))
     except (OSError, ValueError):
@@ -305,7 +430,13 @@ def small_context():
 
 
 def compact_system(job_id, query):
-    """Short instructions that fit the developer model's context window."""
+    """Short instructions that fit the developer model's context window.
+
+    Includes orientation text, joint ids, the current joint plan, the last
+    8 part paths, and the tail of viewer markup. query is accepted for
+    signature parity with build_system and is unused. Does not include the
+    full skill markdown or MCP inventory.
+    """
     sys.path.insert(0, str(ROOT))
     from joint_catalog import JOINT_BY_ID, ORIENTATION_TEXT
     from joint_plan import context
@@ -331,6 +462,13 @@ def compact_system(job_id, query):
 
 
 def build_system(endpoint, inventory, store, job_id, query, compact=False):
+    """Build the system prompt for one chat turn.
+
+    compact=True delegates to compact_system. Otherwise concatenates the
+    skill via prompts.chat_system, a JSON inventory (api_key stripped),
+    and artifacts.context_packet for this job and query. store is unused
+    here because the packet already includes the memory summary.
+    """
     if compact:
         return compact_system(job_id, query)
     sys.path.insert(0, str(ROOT))
@@ -349,8 +487,15 @@ def build_system(endpoint, inventory, store, job_id, query, compact=False):
 
 
 def post_chat(endpoint, payload):
+    """POST an OpenAI-compatible chat completion and return the parsed JSON.
+
+    Adds a Bearer token from endpoint["api_key"], .u1-frontier.json, or
+    U1_FRONTIER_API_KEY when the endpoint is remote/frontier. Timeout 180s.
+    """
     from urllib.request import Request, urlopen
     body = json.dumps(payload).encode()
+    # post_chat adds a Bearer token from endpoint api_key, .u1-frontier.json, or
+    # U1_FRONTIER_API_KEY when the endpoint is remote/frontier. Timeout 180s.
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     api_key = endpoint.get("api_key")
     if not api_key and (endpoint.get("remote") or endpoint.get("label") == "frontier"):
@@ -366,6 +511,14 @@ def post_chat(endpoint, payload):
 
 
 def parse_fallback(text):
+    """Parse a JSON tool or final-answer object from model text.
+
+    Strips a leading markdown fence if present. Returns the dict only when
+    it contains "tool" or "final"; otherwise None. Used when native
+    tool_calls are unavailable or the model stuffed JSON into content.
+    """
+    # parse_fallback strips a leading markdown fence, then json.loads.
+    # The dict is returned only when it contains tool or final.
     raw = text.strip()
     if raw.startswith("```"):
         raw = raw.strip("`")
@@ -379,7 +532,21 @@ def parse_fallback(text):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Multi-turn tool loop
+# ---------------------------------------------------------------------------
+
 async def chat(messages, endpoint=None, job_id=None):
+    """Run one Agentic CAD turn: memory, tools, and the model loop.
+
+    Creates or touches the job, records user facts, lists MCP tools, and
+    builds a two-message history (system + latest user text). Holds the
+    qwen GPU session while _chat_turns runs. Returns
+    {"reply", "transcript", "model", "job_id"}. Raises RuntimeError if no
+    model endpoint is reachable.
+    """
+    # chat creates or touches the job, records user facts, lists MCP tools, and
+    # builds a two-message history (system + latest user text).
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
         raise RuntimeError("No local model endpoint is reachable. Start a local server, then run make discover.")
@@ -408,12 +575,24 @@ async def chat(messages, endpoint=None, job_id=None):
 
 
 def compact_tools(inventory):
+    """Keep only COMPACT_TOOLS from the workspace and Blender MCP servers."""
+    # compact_tools keeps COMPACT_TOOLS from u1-workspace and blender only.
+    # Memory tools are omitted in compact mode.
     keep = [{**s, "tools": [t for t in s["tools"] if t["tool"] in COMPACT_TOOLS and s["name"] in ("u1-workspace", "blender")]}
             for s in inventory]
     return openai_tools(keep)
 
 
 async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact=False):
+    """Inner loop: call the model, run tools, repeat until a final reply or MAX_TURNS.
+
+    Rebuilds the system prompt each turn so memory and artifacts stay current.
+    If post_chat fails while tools are enabled and not yet compact, switches
+    to compact tools and retries. A second failure disables native tools and
+    asks for JSON. Tool exceptions become {"error": ...} results so the model
+    can recover. Tool result JSON is truncated (2500 compact / 8000 full).
+    Memory tool calls are not passed to record_tool.
+    """
     for _ in range(MAX_TURNS):
         history[0]["content"] = build_system(endpoint, inventory, store, job_id, query, compact)
         if not use_tools:
@@ -450,6 +629,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
         content = message.get("content") or ""
         if not tool_calls:
             fallback = parse_fallback(content) if not use_tools or content.strip().startswith("{") else None
+            # Fallback tool calls use id fallback and JSON-encoded arguments.
             if fallback and fallback.get("tool"):
                 tool_calls = [{
                     "id": "fallback",
@@ -489,4 +669,5 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
 
 
 def chat_sync(messages, endpoint=None):
+    """Synchronous wrapper around chat() for callers that are not already in asyncio."""
     return asyncio.run(chat(messages, endpoint))

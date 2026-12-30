@@ -1,15 +1,24 @@
 <!doctype html>
+<!-- Role: single-page UI for studio.py. Served at GET / after the session token is substituted and optional CAD-mode / kit-panel rewrites. Connects to viewer.js (WebGL STL preview and joint pins), sheet.js (U1 plate packing), POST /upload, POST /jobs, GET /jobs/{id}. Reference photos stay local; Codex instructions are copied by hand. The compare form is client-only and never posts grams to the server. -->
+<!-- HTML5 shell. studio.py reads this file on every GET / and returns it with Cache-Control no-store and X-Frame-Options DENY. -->
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Document title shown in the browser tab. The header mark below repeats the product name in the page chrome. -->
 <title>U1 Studio</title>
 <style>
+/* Reset, page chrome, two-column layout, form controls. */
+/* border-box keeps padding inside the declared width of cards and inputs. */
 *{box-sizing:border-box}body{background:#f3f4ef;color:#173330;font:16px system-ui;margin:0}
+/* 1080px content column. Header and main share the same max width and padding. */
 main,header{max-width:1080px;margin:auto;padding:24px}
 header{display:flex;align-items:center;gap:12px;border-bottom:1px solid #cad3cb}
+/* OpenAPI link is pushed to the right of the header flex row. */
 header b{font-size:20px}header a{margin-left:auto}a{color:#116759}
 mark{background:#cef577;padding:7px 10px;border-radius:9px;font-weight:bold}
 h1{font-size:clamp(32px,5vw,52px);letter-spacing:-2px;margin:18px 0 30px}
+/* Two equal columns above 740px: generation controls on the left, review on the right. */
 section{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 article,form{border:1px solid #d7dfd8;padding:26px;border-radius:20px;background:white;min-width:0}
+/* Review card is inverted: dark teal fill, light text, lime links. */
 article{background:#123632;color:#eef4ed}article a{color:#d1ff80;display:block;margin:16px 0}
 small,p{opacity:.8;line-height:1.6}label{display:block;font-weight:600;font-size:14px;margin:18px 0}
 textarea,input,select,button{display:block;border:1px solid #ccd7d0;background:#fafbf9;font:inherit;border-radius:10px;padding:13px;width:100%;margin-top:7px}
@@ -17,8 +26,12 @@ button{background:#cef577;font-weight:bold;cursor:pointer}button:disabled{opacit
 nav,.pair{display:flex;gap:8px}nav button{font-size:14px;background:white;padding:10px 4px}
 nav .active{color:white;background:#123632}.pair>*{flex:1;margin:0}
 img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+/* hidden attribute must beat the display rules above, including flex nav. */
 [hidden]{display:none} @media(max-width:740px){section{grid-template-columns:1fr}main{padding:14px}}
+/* Viewer canvas, overlay markers, pin editor, kit bars. */
+/* Radial fill behind the WebGL canvas. overflow hidden clips the overlay. */
 #viewport{position:relative;border-radius:14px;overflow:hidden;background:radial-gradient(ellipse at center,#325e56,#0b2625)}
+/* touch-action none lets pointer handlers own drag and pinch-free zoom. */
 #model{display:block;width:100%;height:clamp(280px,39vw,430px);touch-action:none;cursor:grab}
 #model:active{cursor:grabbing}
 #tools{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
@@ -27,8 +40,11 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #tools button[aria-pressed=true]{background:#cef577;color:#123632}
 #viewport:fullscreen #model{height:calc(100vh - 100px)}
 #viewport:fullscreen{padding:12px;overflow:auto}
+/* Second fullscreen canvas height wins over the earlier 100vh rule. */
 #viewport:fullscreen #model{height:58vh}
+/* Stage stacks the WebGL canvas and the 2D pin overlay in one box. */
 #stage{position:relative}
+/* Overlay ignores pointer events so orbit and pin clicks hit #model. */
 #markers{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
 #model.placing{cursor:crosshair}
 #pins{padding:12px;background:#102d2c}
@@ -40,6 +56,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #pins .pair>*{min-width:110px}
 #pins #removePin{color:#ffc2b7}
 #tools{padding:0 8px}
+/* Kit view buttons wrap; pressed state uses the lime fill. */
 #roxy nav{display:flex;flex-wrap:wrap;margin:0 0 10px}
 #roxy button{flex:1;min-width:104px;color:#123632;border-color:transparent}
 #roxy button[aria-pressed=true]{background:#cef577}
@@ -49,11 +66,14 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 .jointBar{display:flex;gap:18px;margin:10px 16px;flex-wrap:wrap}
 .jointBar label{display:flex;align-items:center;gap:10px;margin:0;flex:1;min-width:195px;white-space:nowrap}
 .jointBar input{padding:0;margin:0;min-width:60px;accent-color:#cef577}
+/* Tabular figures keep degree readouts from shifting as the slider moves. */
 .jointBar output{min-width:36px;text-align:right;font-variant-numeric:tabular-nums}
 #poseSlide{margin:0;accent-color:#cef577;padding:0}
 #meshInfo{display:block;margin:10px 0;overflow-wrap:anywhere}
+/* Parts sheet and bed canvas. */
 #sheet{margin-top:22px}
 #sheet h2{margin-top:0}
+/* Left column: files and spacing. Right column: 800x800 bed canvas. */
 #sheetGrid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
 #bed{width:100%;border-radius:14px;background:#113632}
 #sheet .pair{flex-wrap:wrap}
@@ -63,6 +83,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #parts>div{padding:10px 0;border-bottom:1px solid #d2dbd6;overflow-wrap:anywhere}
 #sheet .remove{width:auto;background:none;color:#85402d;padding:4px 8px;margin:0 0 0 auto}
 @media(max-width:740px){#sheetGrid{grid-template-columns:1fr}}
+/* Reference photo drop zone and gallery. */
 #references{margin-bottom:20px}
 #references h2{margin:0 0 12px}
 #dropZone{display:block;border:2px dashed #78a596;padding:20px;text-align:center;border-radius:12px;background:#f4faf4;cursor:pointer}
@@ -74,30 +95,43 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 #gallery button,#references button{font-size:14px;padding:9px}
 #referenceText{font:13px monospace}
 </style>
+<!-- Page chrome: lime U1 mark, product name, link to the OpenAPI document. -->
 <header><mark>U1</mark><b>Print Studio</b><a href="/openapi.json">OpenAPI ↗</a></header>
 <main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
+<!-- Main heading. studio.py rewrites this string in CAD-only mode. -->
 <h1>Design a printable object</h1>
+<!-- Reference photos: uploaded to /upload, labeled, copied into Codex text. -->
+<!-- This block stays visible in CAD-only mode. Uploads still require the bearer token. -->
 <form id="references">
 <h2>Reference photos</h2>
 <button id="dropZone" type="button">Choose photos or drop them here<br><small>JPEG or PNG · Up to 16 MB and 24 megapixels each</small></button>
+<!-- Hidden file input. The drop-zone button clicks this; accept matches studio.py JPEG/PNG. -->
 <input id="basePhotos" hidden type="file" multiple accept="image/jpeg,image/png">
 <p id="uploadStatus" role="status">Add front, side and back views for CAD design. Files save locally in inputs/. Previews last until reload.</p>
 <div id="gallery"></div>
+<!-- Shown only after at least one photo is saved. Textarea is rebuilt by updateReferences(). -->
 <div id="handoff" hidden>
 <label>Instructions for Codex<textarea id="referenceText" readonly rows="4"></textarea></label>
 <button type="button" id="copyReferences">Copy instructions</button>
 <small>Paste into Codex in this project. Uploading does not run a model or send pictures to a cloud service.</small>
 </div>
 </form>
+<!-- GPU generation form (hidden by studio.py in CAD-only mode) and review pane. -->
+<!-- CAD-only rewrite also forces a single grid column on the wrapping layout. -->
 <section><form id="form">
+<!-- Mode tabs. value is the job mode posted later: text, image, or reference. -->
 <nav><button type="button" class="active" value="text">Text to 3D</button><button type="button" value="image">Image to 3D</button><button type="button" value="reference">2D reference</button></nav>
 <label id="words">Object description<textarea id="prompt" rows="5" maxlength="800" required placeholder="A small ceramic owl with folded wings and a wide, flat base"></textarea></label>
+<!-- Image-mode file picker. Hidden in text and reference modes. -->
 <label id="photo" hidden>Single photo<input type="file" accept="image/png,image/jpeg" id="file"><small id="picked"></small></label>
+<!-- longest_mm 1..1000, resolution one of 128/256/384/512, load selects the Orca hint profile. -->
 <div id="settings"><div class="pair"><label>Longest side (mm)<input id="mm" type="number" min="1" max="1000" value="100" required></label>
 <label>Mesh detail<select id="resolution"><option>128</option><option selected>256</option><option>384</option><option>512</option></select></label></div>
 <label>Primary load<select id="load"><option value="display">Display only</option><option value="bending">Bending</option><option value="compression">Compression</option><option value="changing">Multiple directions</option></select></label></div>
 <button id="go">Create locally →</button><p>Files stay on this computer. The first run may download model weights.</p></form>
 <article aria-live="polite"><small>OUTPUT &nbsp; / &nbsp; REVIEW</small><h2 id="state">Ready to create</h2><input type="file" id="stlFile" accept=".stl" hidden>
+<!-- Optional Roxy kit panel; studio.py unhides this when outputs/roxy/viewer.json exists. -->
+<!-- Kit files are served from GET /roxy/{name} against an allow list in studio.py. -->
 <div id="roxy" hidden>
 <nav aria-label="Kit views">
 <button data-kit="roxy">Assembled</button><button data-kit="standing">Pose Roxy</button>
@@ -111,7 +145,9 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 </div>
 <button id="openStl">Open local STL</button>
 <small id="meshInfo">View a file here without uploading it.</small>
+<!-- Viewport starts hidden. viewer.js unhides it after a successful load. -->
 <div id="viewport" hidden>
+<!-- Pose slider: standing uses 0..16 in the markup; load() overwrites max from viewer.json. -->
 <label id="poseBar" hidden><span id="poseStart">Seated</span><input type="range" id="poseSlide" min="0" max="16" value="16" aria-label="Rider pose from seated to standing"><span id="poseEnd">Standing</span></label>
 <div id="jointAxes" class="jointBar" hidden>
 <label>Swivel<input type="range" data-axis="swivel" value="0"><output>0°</output></label>
@@ -125,6 +161,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <label>Left ear<input type="range" data-ear="bunny_L_ear" min="-15" max="15" value="0"><output>0°</output></label>
 <label>Right ear<input type="range" data-ear="bunny_R_ear" min="-15" max="15" value="0"><output>0°</output></label>
 </div>
+<!-- #model is the WebGL canvas. #markers is the 2D pin overlay on top of it. -->
 <div id="stage"><canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to rotate. Scroll or use plus and minus to zoom."></canvas><canvas id="markers" aria-hidden="true"></canvas></div>
 <div id="tools">
 <button id="fitView">Reset</button><button id="topView">Top</button>
@@ -148,9 +185,12 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <small>Surface annotations only. Export before changing models or reloading.</small>
 </div></div>
 </div>
+<!-- Job reference PNG. Hidden until a poll sees d.reference. -->
 <img hidden id="preview" alt="Generated reference">
 <div id="links"></div><p id="tips">Use a clear silhouette and connected features. Check scale, supports and thin walls in Snapmaker Orca before printing.</p>
 <details hidden id="details"><summary>Inspect mesh report</summary><pre id="report"></pre></details></article></section>
+<!-- Parts sheet: local STL packing; sheet.js owns submit and drawing. -->
+<!-- Defaults: gap 73 mm, edge 11 mm, prime tower 70 mm, matching sheet.js packSheet. -->
 <form id="sheet">
 <div id="sheetGrid"><div>
 <h2>Parts sheet</h2>
@@ -171,6 +211,8 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 </div>
 <small>Check part contact, supports, brim and purge tower space in Orca. Parts remain separate shells.</small>
 </div></div></form>
+<!-- Support-layout comparison: grams typed from Orca; lightest passing row wins. -->
+<!-- Client-only. No fetch. Rows live in #trials until reload. -->
 <form id="compare" style="margin-top:20px">
 <h2>Compare support layouts</h2>
 <p>Enter total grams from Orca, including scaffolding, interfaces, brim and purge. Only approve layouts that pass layer preview, fit and load checks. Entries last until you reload.</p>
@@ -178,18 +220,27 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <div class="pair"><button type="button" id="add">+ Add layout</button><button>Choose lightest</button></div>
 <p id="winner" role="status"></p>
 </form></main>
+<!-- viewer.js must load first: sheet.js calls readSTL and window.stlViewer. -->
 <script src="/viewer.js"></script>
 <script src="/sheet.js"></script>
 <script>
+// Page script: kit views, reference uploads, job polling, layout compare.
+// studio.py substitutes the session bearer token into this page before send.
 const el=id=>document.getElementById(id)
+// Kit panel is present in the markup but hidden until studio.py finds viewer.json.
 if (!el('roxy').hidden) {
+ // Kit buttons load assembled.stl except plate, which loads U1.stl.
+ // Hash in the URL selects the view. ariaPressed tracks the in-flight load.
  const buttons=[...el('roxy').querySelectorAll('[data-kit]')]
  async function selectKit(view){
    const button=buttons.find(b=>b.dataset.kit===view)
    if(!button)return
+   // Third argument is the kit view name consumed by kitView() in viewer.js.
    const loading=window.stlViewer.load(view==='plate'?'/roxy/U1.stl':'/roxy/assembled.stl','Roxy · '+button.textContent,view)
    button.ariaPressed='true'
    await loading
+   // Scroll only if this button is still the in-flight load. A later click
+   // would have set a different button's ariaPressed and cleared this one.
    if(button.ariaPressed==='true')el('roxy').scrollIntoView()
  }
  for(const button of buttons)button.onclick=()=>{
@@ -197,12 +248,17 @@ if (!el('roxy').hidden) {
    selectKit(button.dataset.kit)
  }
  window.addEventListener('hashchange',()=>selectKit(location.hash.slice(1)))
+ // Empty hash yields '' and selectKit returns without loading.
  selectKit(location.hash.slice(1))
 }
+// Filename of a gallery photo chosen for Image to 3D. Empty means use #file.
 let selectedReference=''
 const zone=el('dropZone'), photos=el('basePhotos')
+// saved items: {filename, view} where filename is the server PNG name and
+// view is the <select> whose value is copied into the Codex handoff text.
 const saved=[]
 function updateReferences(){
+ // Rebuild the Codex handoff text from saved filenames and view labels.
  el('handoff').hidden=!saved.length
  el('referenceText').value='Use $u1-design to inspect these reference photos and build a parametric CAD model. Ask me for missing dimensions before modeling.\n'+saved.map(item=>item.view.value+' — inputs/'+item.filename).join('\n')
  el('copyReferences').textContent='Copy instructions'
@@ -212,11 +268,15 @@ el('copyReferences').onclick=async()=>{
   await navigator.clipboard.writeText(el('referenceText').value)
   el('copyReferences').textContent='Copied'
  }catch{
+  // Clipboard API can fail without a secure context or permission.
   el('referenceText').select()
   el('copyReferences').textContent='Press Ctrl+C to copy'
  }
 }
 async function uploadReferences(files){
+ // Upload each photo, preview it locally, attach view/use/exclude controls.
+ // Size check is 16e6 bytes, matching the server. Failures stay on the card.
+ // studio.py also rejects empty files, non JPEG/PNG, and over 24 megapixels.
  for(const file of files){
   const card=document.createElement('figure'), caption=document.createElement('figcaption')
   el('gallery').append(card)
@@ -229,6 +289,7 @@ async function uploadReferences(files){
    const {filename}=await api('/upload',data)
    const img=new Image()
    img.alt=file.name
+   // Object URL of the original File. The server stores a rewritten PNG.
    img.src=URL.createObjectURL(file)
    card.prepend(img)
    caption.textContent=file.name
@@ -239,6 +300,7 @@ async function uploadReferences(files){
    card.append(view)
    const item={filename,view}
    saved.push(item)
+   // Use-for-Image-to-3D is omitted when CAD-only mode hid the generation controls.
    if(!el('form').hidden){
     const use=document.createElement('button')
     use.type='button';use.textContent='Use for Image to 3D'
@@ -270,9 +332,12 @@ photos.onchange=()=>{uploadReferences(Array.from(photos.files));photos.value=''}
 zone.ondragover=e=>{e.preventDefault();zone.classList.add('over')}
 zone.ondragleave=()=>zone.classList.remove('over')
 zone.ondrop=e=>{e.preventDefault();zone.classList.remove('over');uploadReferences(Array.from(e.dataTransfer.files))}
+// Picking a new file clears the gallery selection so submit uploads #file.
 el('file').onchange=()=>{selectedReference='';el('picked').textContent='';el('file').required=true}
 let mode='text'
 for(const b of document.querySelectorAll('#form nav button')) b.onclick=()=>{
+ // Mode tabs hide the unused prompt or file field. Reference mode hides
+ // millimetre/detail/load because that job only writes a PNG.
  mode=b.value
  for(const c of document.querySelectorAll('#form nav button'))c.classList.toggle('active',b===c)
  el('words').hidden=mode==='image'
@@ -281,6 +346,11 @@ for(const b of document.querySelectorAll('#form nav button')) b.onclick=()=>{
  el('settings').hidden=mode==='reference'
 }
 async function api(url,body){
+ // GET when body is omitted; POST otherwise. JSON body sets Content-Type.
+ // Throws Error(j.error) on non-OK so the form catch can show it.
+ // GET /jobs/{id} is unauthenticated on the server. POST /upload and
+ // POST /jobs require the bearer header. FormData bodies omit Content-Type
+ // so the browser can supply the multipart boundary.
  const headers={Authorization:'Bearer TOKEN_VALUE'}
  if(typeof body==='string')headers['Content-Type']='application/json'
  const r=await fetch(url,body?{method:'POST',headers,body}:{})
@@ -289,6 +359,8 @@ async function api(url,body){
  return j
 }
 el('form').onsubmit=async e=>{
+ // Queue a job, poll every 2 s, show PNG/STL links and the mesh report.
+ // Image mode uploads the file unless a gallery photo was already chosen.
  e.preventDefault()
  const spec={mode,prompt:el('prompt').value,longest_mm:+el('mm').value,resolution:+el('resolution').value,load:el('load').value}
  el('go').disabled=true
@@ -301,6 +373,7 @@ el('form').onsubmit=async e=>{
  if(mode==='image'&&selectedReference)spec.filename=selectedReference
  else if(mode==='image'){const data=new FormData();data.append('image',el('file').files[0]);spec.filename=(await api('/upload',data)).filename}
  const job=await api('/jobs',JSON.stringify(spec))
+ // Poll until done or failed. Server states are queued, running, done, failed.
  while(true){
  const d=await api('/jobs/'+job.id)
  el('state').textContent=d.state
@@ -313,6 +386,7 @@ el('form').onsubmit=async e=>{
  if(d.stl){
  window.stlViewer?.load(d.stl)
  const a=document.createElement('a');a.href=d.stl;a.textContent='Download STL ↓';el('links').append(a)
+ // support_candidates[0] is the first orientation from supports.orientations.
  const r=d.report, best=r.support_candidates[0]
  el('tips').textContent=(!r.watertight||!r.consistent_winding||r.components!==1?'Check mesh defects or separate shells. ':'')+'Start with '+d.starting_profile+'. Try rotation '+best.rotation+' for lower supports. Verify bed contact, strength and total grams in Orca.'
  el('details').hidden=false;el('report').textContent=JSON.stringify(r,null,2)}
@@ -323,6 +397,7 @@ el('form').onsubmit=async e=>{
  finally{el('go').disabled=false}
 }
 function trial(name){
+ // One compare row: layout name, grams, pass checkbox. innerHTML is static.
  const row=document.createElement('div')
  row.className='pair'
  row.style.marginBottom='16px'
@@ -332,8 +407,10 @@ function trial(name){
 }
 ;['Reoriented, no supports','Tree on plate','Normal supports'].forEach(trial)
 el('add').onclick=()=>trial('')
+// Typing in a row clears the previous winner so a stale choice is not kept.
 el('compare').oninput=()=>el('winner').textContent=''
 el('compare').onsubmit=e=>{
+ // Keep rows that are checked, named, and have grams > 0; pick the lightest.
  e.preventDefault()
  const options=[]
  for(const row of el('trials').children){

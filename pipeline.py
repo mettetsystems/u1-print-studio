@@ -1,4 +1,26 @@
-"""Photo to slicer input. No printer or network printing interface."""
+"""Photo to slicer input. No printer or network printing interface.
+
+Role
+----
+This is the original TripoSR photo-to-STL CLI and the shared mesh export
+helper. generate() reconstructs one inputs/ photo; export() scales a mesh
+to a longest-axis millimetre size, writes preview.stl and report.json.
+
+How it is started
+-----------------
+CLI: `.venv/bin/python pipeline.py object.jpg --mm 100 --resolution 256`
+Test: `make test-gpu` runs `pipeline.py --test` (STL round-trip, no
+inference). MCP: `pipeline.py --mcp` registers generate() as a stdio tool.
+studio.py imports ROOT, generate and source for the desktop GPU studio.
+pod/mcp_photo.py imports generate as the photo reconstruction MCP tool.
+
+How it connects
+---------------
+mini_pipeline.py imports ROOT, export and source. TripoSR itself is
+vendor/TripoSR/run.py. supports.orientations() fills support_candidates
+in the report. CUDA_HOME (or a default toolkit path) is prepended to
+LD_LIBRARY_PATH so torchmcubes can find CUDA libraries.
+"""
 import argparse
 import json
 import subprocess
@@ -11,6 +33,13 @@ ROOT = Path(__file__).resolve().parent
 
 
 def source(name):
+    """Resolve a bare filename under inputs/ to an existing photo.
+
+    Inputs: name (str). Must be a single path component, not a symlink.
+    Outputs: Path to inputs/<name>.
+    Side effects: none. Raises ValueError if the name is unsafe, the
+    suffix is not png/jpg/jpeg, or the file is missing.
+    """
     p = ROOT / "inputs" / name
     if (not name or Path(name).name != name or p.is_symlink()
             or p.suffix.lower() not in {".png", ".jpg", ".jpeg"}
@@ -20,12 +49,26 @@ def source(name):
 
 
 def export(mesh, size, folder):
+    """Scale a mesh to size mm on the longest axis and write STL + report.
+
+    Inputs: mesh (trimesh); size (mm, longest bounding-box axis); folder
+    (output directory that already exists).
+    Outputs: report dict written to folder/report.json. STL is
+    folder/preview.stl.
+    Side effects: mutates mesh in place (process, normals, scale,
+    translation); writes preview.stl and report.json; reloads the STL
+    for the inspection fields.
+    Units: size and dimensions_mm are millimetres. STL coordinates are
+    treated as millimetres by the slicer.
+    """
     import numpy as np
     import trimesh
     if mesh.is_empty or not np.isfinite(mesh.vertices).all() or min(mesh.extents) <= 0:
         raise ValueError("Invalid or flat mesh")
     mesh.process(validate=True)
     mesh.fix_normals(multibody=True)
+    # Uniform scale from the current longest axis, then sit the mesh on
+    # the origin so the slicer sees a part resting at Z=0.
     mesh.apply_scale(size / max(mesh.extents))
     mesh.apply_translation(-mesh.bounds[0])
     path = folder / "preview.stl"
@@ -44,6 +87,12 @@ def export(mesh, size, folder):
 
 def generate(filename: str, longest_mm: float = 100, resolution: int = 256) -> dict:
     """Generate a preview STL from one filename in inputs/. Size sets longest axis in mm."""
+    # Inputs: filename under inputs/; longest_mm in (0, 1000]; resolution
+    # one of 128, 256, 384, 512 (TripoSR marching-cubes grid).
+    # Outputs: export() report dict. Job files land in outputs/<uuid>/.
+    # Side effects: mkdir the job folder; runs vendor/TripoSR/run.py;
+    # writes run.log, the TripoSR mesh, preview.stl and report.json.
+    # Units: longest_mm is millimetres. resolution is voxels along a side.
     if not 0 < longest_mm <= 1000 or resolution not in (128, 256, 384, 512):
         raise ValueError("Use 0 < size <= 1000 mm and resolution 128/256/384/512")
     photo = source(filename)

@@ -1,3 +1,10 @@
+// ---------------------------------------------------------------------------
+// Role: Node checks for pod/markup.js, run by make test-ui. Covers STL
+// decode with normals, bed-centred offset, hit testing, the 270 mm grid,
+// compass locate/heading, nearest-surface picking, and explode/setScene.
+// markup.js keeps original millimetre xyz plus a normalized draw buffer
+// and an offset that centres the mesh on the U1 bed at (135, 135).
+// ---------------------------------------------------------------------------
 const {readSTL, hitTest, buildGrid, camera, projectPoint} = require('./markup.js')
 const assert = require('node:assert/strict')
 const ascii = new TextEncoder().encode('solid shape\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid shape').buffer
@@ -42,6 +49,7 @@ assert.equal(grid.bounds.x1 - grid.bounds.x0, 270)
 assert.equal(grid.bounds.y1 - grid.bounds.y0, 270)
 assert.equal(grid.cm.length % 6, 0)
 assert.equal(grid.mm.length % 6, 0)
+// 10 mm grid: two axes, 270/10+1 lines each, 6 floats per segment.
 assert.equal(grid.cm.length / 6, 2 * (270 / 10 + 1))
 assert.equal(grid.mm.length / 6, 2 * ((grid.bounds.x1 - grid.bounds.x0) + (grid.bounds.y1 - grid.bounds.y0) + 2))
 assert.ok(mesh.grid.cm.length === grid.cm.length)
@@ -52,6 +60,8 @@ const mid = projectPoint(mesh, top, 1, 400, 400, 135, 135, 0)
 const northPt = projectPoint(mesh, top, 1, 400, 400, 135, 235, 0)
 const eastPt = projectPoint(mesh, top, 1, 400, 400, 235, 135, 0)
 const upPt = projectPoint(mesh, top, 1, 400, 400, 135, 135, 50)
+// Top view: +Y is up the screen (smaller canvas Y), +X is right.
+// Smaller projected Z is closer to the top camera, so +Z is toward it.
 assert.ok(northPt[1] < mid[1] && Math.abs(northPt[0] - mid[0]) < 1e-6)
 assert.ok(eastPt[0] > mid[0] && Math.abs(eastPt[1] - mid[1]) < 1e-6)
 assert.ok(upPt[2] < mid[2], '90 degrees points toward the top camera')

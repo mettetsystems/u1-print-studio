@@ -1,4 +1,29 @@
-"""Hand the primary GPU between Qwen, Flux and PartCrafter."""
+"""Hand the primary GPU between Qwen, Flux and PartCrafter.
+
+Role
+----
+Loopback coordinator that gives the primary GPU to one tenant at a time:
+Qwen for chat, Flux for drafts, PartCrafter ("parts") or TRELLIS/high
+detail recon ("recon"). Qwen is slept or stopped while another tenant
+runs, then woken. A flock on U1_GPU_LOCK serializes claims across
+processes; an in-process RLock and depth counter allow nested claims of
+the same role.
+
+How it is started
+-----------------
+`make gpu-coord` runs `python3 gpu_coord.py` on U1_GPU_PORT (default
+47835). The pod starts the same script. On startup it records the
+running llama/vLLM pid so Qwen can be restarted after a stop.
+
+How it connects
+---------------
+image_service.generate() calls claim("flux") / release().
+mini_pipeline occupies "recon" and "parts". pod/agent.py uses
+remote_occupy() to talk to this HTTP API. Image endpoint URL is
+U1_IMAGE_URL. Chat model URL is U1_MODEL_URL, else U1_VLLM_PORT, 8081,
+or 8000. Pid files: /tmp/u1-llama.pid, /tmp/u1-vllm.pid. Launch
+metadata: /tmp/u1-llama.json.
+"""
 from __future__ import annotations
 
 import json
@@ -23,6 +48,8 @@ STATE_PATH = Path(os.environ.get("U1_GPU_STATE", "/tmp/u1-gpu-coord.json"))
 LLAMA_PID = Path("/tmp/u1-llama.pid")
 LLAMA_META = Path("/tmp/u1-llama.json")
 VLLM_PID = Path("/tmp/u1-vllm.pid")
+# Seconds to wait for llama.cpp idle-sleep, and for Qwen to become ready
+# after a restart. WAKE_WAIT is long because a 32B load can take minutes.
 SLEEP_WAIT = float(os.environ.get("U1_GPU_SLEEP_WAIT", "25"))
 WAKE_WAIT = float(os.environ.get("U1_GPU_WAKE_WAIT", "180"))
 
@@ -32,7 +59,18 @@ _ROLE = ""
 _LOCK_FD = None
 
 
+# ---------------------------------------------------------------------------
+# Discovery and HTTP helpers
+# ---------------------------------------------------------------------------
+
 def model_url():
+    """Base URL of the local chat runtime.
+
+    Inputs: none; U1_MODEL_URL wins if set.
+    Outputs: URL without trailing slash. Falls back to
+    http://127.0.0.1:8081 after probing U1_VLLM_PORT, 8081 and 8000.
+    Side effects: HTTP probes of /health and /v1/models.
+    """
     raw = os.environ.get("U1_MODEL_URL", "").strip()
     if raw:
         return raw.rstrip("/")
@@ -50,6 +88,12 @@ def model_url():
 
 
 def http_json(url, payload=None, timeout=8):
+    """GET or POST JSON. Non-JSON bodies become {"raw": text}.
+
+    Inputs: url; optional payload; timeout seconds.
+    Outputs: dict.
+    Side effects: HTTP request.
+    """
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(
         url,
@@ -66,6 +110,12 @@ def http_json(url, payload=None, timeout=8):
 
 
 def _reachable(url, timeout=1.2):
+    """True when GET url returns HTTP 200.
+
+    Inputs: url; timeout seconds.
+    Outputs: bool. Any error is False.
+    Side effects: HTTP GET.
+    """
     try:
         with urlopen(url, timeout=timeout) as response:
             return response.status == 200
@@ -74,6 +124,12 @@ def _reachable(url, timeout=1.2):
 
 
 def _read_state():
+    """Read the coordinator state file.
+
+    Inputs: none.
+    Outputs: dict, or {} if missing/invalid.
+    Side effects: reads STATE_PATH.
+    """
     if STATE_PATH.is_file():
         try:
             return json.loads(STATE_PATH.read_text(encoding="utf-8"))
@@ -83,6 +139,12 @@ def _read_state():
 
 
 def _write_state(**fields):
+    """Merge fields into the state file and stamp updated.
+
+    Inputs: keyword fields, typically owner=.
+    Outputs: the written state dict.
+    Side effects: overwrites STATE_PATH. updated is unix time.
+    """
     state = _read_state()
     state.update(fields)
     state["updated"] = time.time()
@@ -91,6 +153,12 @@ def _write_state(**fields):
 
 
 def served_chat_model(base=None):
+    """First model id advertised by /v1/models.
+
+    Inputs: optional base URL.
+    Outputs: model id string, or "local".
+    Side effects: HTTP GET.
+    """
     try:
         data = http_json((base or model_url()) + "/v1/models", timeout=2)
         items = data.get("data") or []
@@ -102,6 +170,12 @@ def served_chat_model(base=None):
 
 
 def llama_props(base=None):
+    """llama.cpp /props document, or {} if the endpoint is not llama.cpp.
+
+    Inputs: optional base URL.
+    Outputs: dict.
+    Side effects: HTTP GET.
+    """
     try:
         return http_json((base or model_url()) + "/props", timeout=5)
     except Exception:
@@ -109,6 +183,13 @@ def llama_props(base=None):
 
 
 def qwen_runtime(base=None):
+    """Detect llama.cpp vs vLLM for the chat server.
+
+    Inputs: optional base URL.
+    Outputs: "llama.cpp", "vllm", or "".
+    Side effects: several /props probes, /proc cmdline read, health checks.
+    llama.cpp is recognized by is_sleeping or model_path in /props.
+    """
     base = base or model_url()
     for _ in range(4):
         props = llama_props(base)
@@ -131,6 +212,12 @@ def qwen_runtime(base=None):
 
 
 def qwen_sleeping(base=None):
+    """True when the chat runtime is asleep or unreachable.
+
+    Inputs: optional base URL.
+    Outputs: bool.
+    Side effects: runtime detection and HTTP.
+    """
     base = base or model_url()
     runtime = qwen_runtime(base)
     if runtime == "llama.cpp":
@@ -145,6 +232,12 @@ def qwen_sleeping(base=None):
 
 
 def image_status():
+    """GET the image endpoint /status, or a service:false error dict.
+
+    Inputs: none.
+    Outputs: dict.
+    Side effects: HTTP GET, 2 s timeout.
+    """
     try:
         return http_json(IMAGE + "/status", timeout=2)
     except Exception as exc:
@@ -152,6 +245,13 @@ def image_status():
 
 
 def status():
+    """Coordinator status for GET /status and claim/release replies.
+
+    Inputs: none.
+    Outputs: dict with owner, qwen, flux, endpoint.
+    Side effects: probes chat and image services. If Flux reports loaded,
+    owner is forced to "flux" even if the state file says otherwise.
+    """
     base = model_url()
     image = image_status()
     sleeping = qwen_sleeping(base)
@@ -176,7 +276,17 @@ def status():
     }
 
 
+# ---------------------------------------------------------------------------
+# llama.cpp / vLLM process control
+# ---------------------------------------------------------------------------
+
 def _llama_busy(base):
+    """True when any llama.cpp slot reports is_processing.
+
+    Inputs: base URL.
+    Outputs: bool. Probe failure is treated as not busy.
+    Side effects: HTTP GET /slots.
+    """
     try:
         slots = http_json(base + "/slots", timeout=1.5)
     except Exception:
@@ -187,6 +297,12 @@ def _llama_busy(base):
 
 
 def _wait_llama_sleep(base, timeout=SLEEP_WAIT):
+    """Poll /props until is_sleeping or timeout.
+
+    Inputs: base URL; timeout seconds.
+    Outputs: bool, last observed is_sleeping.
+    Side effects: HTTP polls every 0.3 s.
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
         if llama_props(base).get("is_sleeping"):
@@ -196,6 +312,12 @@ def _wait_llama_sleep(base, timeout=SLEEP_WAIT):
 
 
 def _pid_from(path):
+    """Read an integer pid from a file, or 0.
+
+    Inputs: Path.
+    Outputs: int.
+    Side effects: reads the file.
+    """
     try:
         return int(path.read_text(encoding="utf-8").strip())
     except Exception:
@@ -203,6 +325,12 @@ def _pid_from(path):
 
 
 def _find_llama_pid():
+    """Find the chat server pid from pid files or ss.
+
+    Inputs: none.
+    Outputs: int pid, or 0.
+    Side effects: reads pid files and /proc; may run `ss -ltnp`.
+    """
     for path in (LLAMA_PID, VLLM_PID):
         pid = _pid_from(path)
         if pid and Path(f"/proc/{pid}").exists():
@@ -226,6 +354,13 @@ def _find_llama_pid():
 
 
 def _save_llama_meta(pid):
+    """Snapshot cmdline and a few env vars so Qwen can be restarted.
+
+    Inputs: pid.
+    Outputs: none.
+    Side effects: writes LLAMA_META and LLAMA_PID. Saves
+    CUDA_VISIBLE_DEVICES, PATH and LD_LIBRARY_PATH from /proc/pid/environ.
+    """
     proc = Path(f"/proc/{pid}")
     if not proc.exists():
         return
@@ -247,6 +382,12 @@ def _save_llama_meta(pid):
 
 
 def _stop_qwen():
+    """SIGTERM the chat server, then SIGKILL after about 10 seconds.
+
+    Inputs: none.
+    Outputs: none.
+    Side effects: saves launch meta; kills the pid. 40 * 0.25 s wait.
+    """
     pid = _find_llama_pid()
     if not pid:
         return
@@ -266,6 +407,13 @@ def _stop_qwen():
 
 
 def _start_qwen():
+    """Restart Qwen from saved launch metadata if it is offline.
+
+    Inputs: none.
+    Outputs: none. Raises if there is no saved command, the child exits,
+    or WAKE_WAIT elapses.
+    Side effects: Popen; writes both pid files; logs to /tmp/u1-vllm.log.
+    """
     if _reachable(model_url() + "/health") or _reachable(model_url() + "/v1/models"):
         return
     meta = {}
@@ -294,6 +442,14 @@ def _start_qwen():
 
 
 def sleep_qwen():
+    """Park Qwen so another tenant can use the GPU.
+
+    Inputs: none.
+    Outputs: dict {runtime, sleeping, method?}. method is idle-sleep,
+    stop, or vllm-sleep.
+    Side effects: waits for llama.cpp idle; may stop the process; tries
+    vLLM sleep URLs then falls back to stop.
+    """
     base = model_url()
     runtime = qwen_runtime(base)
     if not runtime:
@@ -317,6 +473,13 @@ def sleep_qwen():
 
 
 def wake_qwen():
+    """Bring Qwen back after another tenant releases the GPU.
+
+    Inputs: none.
+    Outputs: dict {runtime, sleeping: False}. Raises if WAKE_WAIT expires.
+    Side effects: may restart the process; vLLM wake URLs; llama.cpp is
+    woken with a 1-token chat completion "ready".
+    """
     base = model_url()
     if not (_reachable(base + "/health") or _reachable(base + "/v1/models")):
         _start_qwen()
@@ -350,6 +513,13 @@ def wake_qwen():
 
 
 def unload_flux():
+    """Ask the image endpoint to drop Flux without requiring a GPU release.
+
+    Inputs: none.
+    Outputs: image_status() after the attempt.
+    Side effects: up to 20 tries of POST /offload, then /unload hold=true.
+    Failures are retried; the last image_status is still returned.
+    """
     for _ in range(20):
         try:
             http_json(IMAGE + "/offload", {}, timeout=60)
@@ -364,6 +534,13 @@ def unload_flux():
 
 
 def _switch(role):
+    """Move GPU ownership to role and record it in the state file.
+
+    Inputs: role qwen, flux, parts, recon, or idle.
+    Outputs: status() dict.
+    Side effects: sleep/wake Qwen; unload Flux except when the new role
+    is flux. Raises ValueError for an unknown role.
+    """
     role = str(role or "").strip().lower()
     if role not in {"qwen", "flux", "parts", "recon", "idle"}:
         raise ValueError("GPU role must be qwen, flux, parts, recon or idle")
@@ -381,7 +558,18 @@ def _switch(role):
     return status()
 
 
+# ---------------------------------------------------------------------------
+# Claim / release and context managers
+# ---------------------------------------------------------------------------
+
 def _acquire_file_lock():
+    """Take an exclusive flock on LOCK_PATH.
+
+    Inputs: none.
+    Outputs: file descriptor.
+    Side effects: creates the lock file; blocks until the lock is held;
+    stores the fd in _LOCK_FD.
+    """
     global _LOCK_FD
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o644)
@@ -392,6 +580,12 @@ def _acquire_file_lock():
 
 
 def _release_file_lock():
+    """Drop the flock and close the fd.
+
+    Inputs: none.
+    Outputs: none.
+    Side effects: unlock and close _LOCK_FD.
+    """
     global _LOCK_FD
     fd = _LOCK_FD
     _LOCK_FD = None
@@ -405,6 +599,13 @@ def _release_file_lock():
 
 
 def claim(role):
+    """Claim the GPU for role, nesting if the same role is already held.
+
+    Inputs: role string.
+    Outputs: status() dict.
+    Side effects: RLock; flock; _switch. Nested same-role claims bump
+    _DEPTH. A different role while held raises RuntimeError.
+    """
     global _DEPTH, _ROLE
     role = str(role or "").strip().lower()
     with _THREAD:
@@ -425,6 +626,13 @@ def claim(role):
 
 
 def release(restore="qwen"):
+    """Drop one claim depth; on the last release, optionally restore a role.
+
+    Inputs: restore role, default "qwen". Empty restore skips _switch.
+    Outputs: status() dict.
+    Side effects: may _switch; always clears depth and flock on the last
+    release, even if restore raises.
+    """
     global _DEPTH, _ROLE
     with _THREAD:
         if _DEPTH > 1:
@@ -442,6 +650,10 @@ def release(restore="qwen"):
         return status()
 
 
+# Decorated: keep any docstring untouched; notes live in comments above.
+# occupy claims role for the with-block and restores qwen unless the
+# claimed role was already qwen. If restore fails, it releases without
+# restoring so the flock is not left held.
 @contextmanager
 def occupy(role, restore="qwen"):
     claim(role)
@@ -454,6 +666,10 @@ def occupy(role, restore="qwen"):
             release(restore="")
 
 
+# Existing runtime docstring must stay exactly as written.
+# remote_occupy talks to the HTTP coordinator. Claim failure is swallowed
+# so the pod can still run if the coordinator is down; release is skipped
+# in that case.
 @contextmanager
 def remote_occupy(role, restore="qwen"):
     """Claim the GPU through the loopback coordinator. Used by the pod."""
@@ -478,8 +694,20 @@ def remote_occupy(role, restore="qwen"):
                 pass
 
 
+# ---------------------------------------------------------------------------
+# HTTP handler
+# ---------------------------------------------------------------------------
+
 class Handler(BaseHTTPRequestHandler):
+    """Loopback API: GET /status; POST /claim, /release, /sleep-qwen, /wake-qwen."""
+
     def _send(self, payload, code=200):
+        """Write a JSON response.
+
+        Inputs: payload dict; HTTP code.
+        Outputs: none.
+        Side effects: client socket write.
+        """
         body = json.dumps(payload).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -489,12 +717,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        """GET /status returns status(); anything else is 404."""
         if urlparse(self.path).path == "/status":
             self._send(status())
             return
         self._send({"error": "Not found"}, 404)
 
     def do_POST(self):
+        """POST claim/release/sleep-qwen/wake-qwen. Failures return 503."""
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
@@ -517,6 +747,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "Not found"}, 404)
 
     def log_message(self, *_args):
+        """Silence access logs."""
         return
 
 

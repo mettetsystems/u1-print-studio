@@ -1,4 +1,13 @@
-"""Local selection, tags and manual edit notes for the design agent."""
+"""Local selection, tags and manual edit notes for the design agent.
+
+The WebGL viewer in markup.js posts pins, tags and preview transforms here
+through app.py routes under /api/markup and /api/models. Items persist in
+data/u1-markup.json (override with U1_MARKUP_PATH). Each save also writes a
+markup fact into memory.py so graph.prepare can append the job summary to
+the next design prompt. apply_preview writes a transformed STL under
+outputs/<job_id>/ using inspect_stl.adjust_file; it does not change the
+source mesh.
+"""
 from __future__ import annotations
 
 import json
@@ -8,11 +17,20 @@ from uuid import uuid4
 
 from memory import open_store, project_file, safe_text
 
+# ---------------------------------------------------------------------------
+# Paths and JSON store
+# ---------------------------------------------------------------------------
+
 def project_root():
+    """Return the resolved studio root, honoring U1_ROOT for tests."""
     return Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 
 
 def store_path():
+    """Return the markup JSON path, creating its parent directory.
+
+    Default is data/u1-markup.json. Tests set U1_MARKUP_PATH to a temp file.
+    """
     override = os.environ.get("U1_MARKUP_PATH", "").strip()
     path = Path(override) if override else project_root() / "data" / "u1-markup.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -20,6 +38,7 @@ def store_path():
 
 
 def load_all():
+    """Load the whole markup map keyed by job_id, or {} if the file is absent."""
     path = store_path()
     if not path.is_file():
         return {}
@@ -27,11 +46,23 @@ def load_all():
 
 
 def save_all(data):
+    """Rewrite the markup JSON file with pretty-printed content."""
     path = store_path()
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------
+# STL discovery for the viewer
+# ---------------------------------------------------------------------------
+
 def looks_like_stl(path):
+    """Return True if path looks like a binary or ASCII STL.
+
+    Binary STL is 80-byte header + uint32 triangle count + 50 bytes per
+    triangle. ASCII STL starts with "solid". Files smaller than 15 bytes
+    are rejected. This keeps text files that happen to end in .stl out of
+    the model list (see test_pod.test_markup_tags_stay_local_and_preview).
+    """
     size = path.stat().st_size
     if size < 15:
         return False
@@ -46,6 +77,11 @@ def looks_like_stl(path):
 
 
 def list_models():
+    """Walk inputs/ and outputs/ for real STL files the viewer can open.
+
+    Each row is {"path", "bytes", "url"} with url pointing at /download/.
+    Used by GET /api/models. Non-STL content with an .stl suffix is skipped.
+    """
     files = []
     for folder in ("inputs", "outputs"):
         root = project_root() / folder
@@ -62,7 +98,19 @@ def list_models():
     return files
 
 
+# ---------------------------------------------------------------------------
+# Item validation and per-job CRUD
+# ---------------------------------------------------------------------------
+
 def clean_item(item):
+    """Normalize one viewer markup item or raise ValueError.
+
+    Required: file must resolve under inputs/ or outputs/ via project_file.
+    hit_mm is the click point in model millimeters. scale must be in (0, 10].
+    translate and rotate are 3-vectors (mm and degrees). Optional "where"
+    is a short orientation phrase from the viewer. Missing id gets a 10-char
+    uuid. Notes and tags go through memory.safe_text so secrets are dropped.
+    """
     path = project_file(item.get("file") or "")
     if not path:
         raise ValueError("Markup files must stay under inputs/ or outputs/")
@@ -92,10 +140,18 @@ def clean_item(item):
 
 
 def get_job(job_id):
+    """Return the markup record for one job, or an empty items list."""
     return load_all().get(job_id) or {"job_id": job_id, "items": []}
 
 
 def save_item(job_id, item):
+    """Insert or replace one markup item and mirror it into job memory.
+
+    Replacing uses the item id. The job keeps at most the last 40 items.
+    Side effects: writes the JSON store, creates the memory job if needed,
+    stores a markup fact keyed by item id, and if a note is present stores
+    a requirement keyed "markup:<tag>". Returns the updated job dict.
+    """
     if not job_id:
         raise ValueError("Start a design chat before saving markup")
     clean = clean_item(item)
@@ -116,6 +172,11 @@ def save_item(job_id, item):
 
 
 def delete_item(job_id, item_id):
+    """Remove one markup item by id and forget the matching memory key.
+
+    Does not raise if the job or item is missing; the returned job simply
+    has that id filtered out. Memory forget runs only when the job exists.
+    """
     data = load_all()
     job = data.get(job_id) or {"job_id": job_id, "items": []}
     job["items"] = [row for row in job["items"] if row.get("id") != item_id]
@@ -127,7 +188,16 @@ def delete_item(job_id, item_id):
     return job
 
 
+# ---------------------------------------------------------------------------
+# Summaries for the agent prompt and preview transforms
+# ---------------------------------------------------------------------------
+
 def item_summary(item):
+    """One-line description of a markup item for memory and the agent prompt.
+
+    Always includes tag, file and hit point. Scale, move, rotate, optional
+    where, and the user note are appended only when they differ from defaults.
+    """
     bits = [item["tag"], item["file"], f"hit {item['hit_mm']} mm"]
     if item.get("where"):
         bits.append(item["where"])
@@ -143,6 +213,11 @@ def item_summary(item):
 
 
 def job_summary(job_id):
+    """Bullet list of every markup item for this job, or "" if none.
+
+    graph.prepare appends this to the user prompt. agent.compact_system
+    includes the tail of it for the developer-mode context window.
+    """
     items = get_job(job_id).get("items") or []
     if not items:
         return ""
@@ -150,6 +225,15 @@ def job_summary(job_id):
 
 
 def apply_preview(job_id, item_id):
+    """Write a transformed copy of the marked STL and record the output path.
+
+    Looks up the item, sanitizes job_id for a folder name, and writes
+    outputs/<job_id>/markup-<tag>-<id>.stl via inspect_stl.adjust_file using
+    the stored scale, rotate and translate. The source file is unchanged.
+    Side effects: creates the output folder, records the new path in memory.
+    Returns the inspect report plus path and source. Raises ValueError if
+    the item is missing or job_id sanitizes to empty.
+    """
     job = get_job(job_id)
     item = next((row for row in job["items"] if row["id"] == item_id), None)
     if not item:

@@ -1,4 +1,21 @@
 """Per-project articulation drafts for the Agentic CAD pipeline."""
+# Role: pod-side owner of joint_plan.json for one project. The studio HTTP
+# handlers, LangGraph stages, CAD agent context and MCP joint_draft tool all
+# call into this module. Catalog language, drafting and guidance parsing live
+# in joint_catalog.py (imported as jc). Geometry is never built in-process
+# here: _geometry writes a JSON job and runs joint_build.py, which may import
+# joint_assembly.py. Files land under outputs/<project>/joints/.
+#
+# Joint plan dict persisted by save_plan:
+#   family, body_plan, traits, reason, size_mm, description
+#   objects: template {name, center, size, shape, file, group} or parts
+#     {name, part, file, shape, group, paired, pieces, center, size}.
+#     A pin on an unrelated STL adds {separate: True, group: "Extras"}.
+#   joints: entries from jc.make_entry, plus optional contact_mm, axis,
+#     auto_mm, mirror, pin_mm, note.
+#   revision, guidance, mode ("template" or "parts")
+#   preview, scene, notes, frames, source, prep_notes, pins, builds, built
+#   seq is maintained by jc.next_index / apply_edit.
 from __future__ import annotations
 
 import copy
@@ -22,7 +39,13 @@ from memory import open_store, safe_text  # noqa: E402
 PLAN_FILE = "joint_plan.json"
 
 
+# ---------------------------------------------------------------- catalog and geometry worker
+
 def catalog():
+    """JSON payload for the Joints tab: catalog rows, families, groups, directions.
+
+    Each joint row is the catalog dict plus an icon URL /joints/<id>.svg.
+    """
     return {
         "joints": [{**j, "icon": f"/joints/{j['id']}.svg"} for j in jc.JOINTS],
         "families": list(jc.FAMILIES),
@@ -35,6 +58,11 @@ def catalog():
 
 def _geometry(job):
     """Run manifold geometry in-process, or with the CAD interpreter when this one lacks it."""
+    # Always shells out to joint_build.py so a crash or timeout cannot take
+    # down the pod process. The last stdout line must be JSON. Timeout 600 s.
+    # job["root"] is filled with the current project root.
+    # Prefer the current interpreter when manifold3d imports; otherwise the
+    # CAD venv at .cad/bin/python created by make setup-python / make setup.
     try:
         import manifold3d  # noqa: F401
         python = sys.executable
@@ -49,6 +77,8 @@ def _geometry(job):
     finally:
         os.unlink(handle.name)
     try:
+        # joint_build prints one JSON object. Taking the last line ignores
+        # any library warnings that leaked onto stdout.
         result = json.loads(done.stdout.strip().splitlines()[-1])
     except (IndexError, json.JSONDecodeError):
         raise RuntimeError((done.stderr or "Joint geometry failed")[-400:]) from None
@@ -57,7 +87,10 @@ def _geometry(job):
     return result
 
 
+# ---------------------------------------------------------------- persistence
+
 def load_plan(job_id):
+    """Read joint_plan.json for a project, or None if missing or invalid JSON."""
     path = job_dir(job_id) / PLAN_FILE
     if not path.is_file():
         return None
@@ -68,10 +101,12 @@ def load_plan(job_id):
 
 
 def _rel(path):
+    """Path relative to the project root, as stored in the plan."""
     return str(Path(path).resolve().relative_to(project_root()))
 
 
 def _folder(job_id):
+    """Ensure outputs/<project>/joints exists. Returns (folder, project slug)."""
     base = ensure_project_outputs(job_id)
     folder = base / "joints"
     folder.mkdir(parents=True, exist_ok=True)
@@ -79,9 +114,19 @@ def _folder(job_id):
 
 
 def save_plan(job_id, plan, render=True):
+    """Optionally render a new preview STL, then write the plan to disk and memory.
+
+    If the next revision filename already exists, revision is bumped until a
+    free name is found. Render failures are stored on preview_error rather
+    than aborting the save. Also writes a copy next to the preview STLs and
+    records a decision in the project memory store.
+    """
     folder, slug = _folder(job_id)
     if render:
         out = folder / f"{slug}-joints-{plan['revision']:02d}.stl"
+        # Revision is zero-padded to two digits. If that preview already
+        # exists, bump until a free filename is found so an older STL is
+        # never overwritten.
         while out.exists():
             plan["revision"] += 1
             out = folder / f"{slug}-joints-{plan['revision']:02d}.stl"
@@ -103,6 +148,7 @@ def save_plan(job_id, plan, render=True):
 
 
 def describe_project(job_id, extra=""):
+    """Collect title, brief, recent feedback and the original request into one string."""
     job = open_store().get_job(job_id) or {}
     state = load_state(job_id)
     bits = [extra, job.get("title", ""), read_text(job_id, "brief.txt") or state.get("brief", "")]
@@ -113,6 +159,11 @@ def describe_project(job_id, extra=""):
 
 
 def _size_from(text):
+    """Parse the first millimetre/centimetre/inch length of at least 40 mm.
+
+    Smaller numbers are ignored so a 10 mm joint size in a note is not taken
+    as the figure height. Inches convert at 25.4 mm.
+    """
     m = re.search(r"(\d+(?:\.\d+)?)\s*[- ]?(mm|cm|inch(?:es)?|in)\b", text or "", re.I)
     if not m:
         return None
@@ -120,8 +171,12 @@ def _size_from(text):
     return value if value >= 40 else None
 
 
+# ---------------------------------------------------------------- PartCrafter parts
+
 def source_parts(job_id):
     """Latest generation of individual part STLs in this project."""
+    # Filenames must contain part_NN. Only the newest parent folder is kept,
+    # and later files with the same part_NN replace earlier ones.
     root = project_root()
     files = [p for p in project_parts(job_id) if p.lower().endswith(".stl") and (root / p).is_file()]
     parts = [p for p in files if re.search(r"part_\d+", Path(p).name)]
@@ -136,11 +191,14 @@ def source_parts(job_id):
 
 
 def parts_key(parts):
+    """Folder of the current part set, used to detect a new PartCrafter generation."""
     return str(Path(parts[0]["file"]).parent) if parts else ""
 
 
 def _legacy_y_up(parts):
     """Older PartCrafter exports kept glTF's Y-up axes."""
+    # True when pipeline.json exists, a parts/ folder exists, and the parts
+    # stage did not record up_axis "z". Those files are stood up by prepare.
     folder = project_root() / parts_key(parts)
     report = folder / "pipeline.json"
     if not (folder / "parts").is_dir() or not report.is_file():
@@ -153,6 +211,7 @@ def _legacy_y_up(parts):
 
 
 def _check_stl(rel):
+    """Resolve a downloadable STL path or raise ValueError."""
     try:
         target = safe_download(rel)
     except FileNotFoundError:
@@ -163,11 +222,20 @@ def _check_stl(rel):
 
 
 def _fit(job_id, plan, parts, key, turn=False, split=""):
+    """Prepare, survey and attach real parts onto a template plan.
+
+    Writes cleaned sources under joints/source/<generation>/. Seam keys from
+    the survey are rewritten from absolute paths to project-relative file#i.
+    Requires attach_parts to switch the plan into parts mode.
+    """
     folder, slug = _folder(job_id)
     root = project_root()
     found = _geometry({"op": "prepare", "parts": [{"name": p["name"], "path": str(root / p["file"])} for p in parts],
                        "out": str(folder / "source" / Path(key).name), "prefix": slug, "turn": turn, "split": split})
+    # Drop the absolute path from each info and store a project-relative file.
     fitted = [{**{k: v for k, v in f.items() if k != "path"}, "file": _rel(f["path"])} for f in found["parts"]]
+    # Seam keys arrive as absolute path or path#i. Rewrite the path half so
+    # attach_parts can match contacts to the relative file names in fitted.
     seams = [{**c, **{k: _rel(c[k].rsplit("#", 1)[0]) + "#" + c[k].rsplit("#", 1)[1] for k in "ab"}} for c in found["contacts"]]
     jc.attach_parts(plan, fitted, seams)
     if plan["mode"] != "parts":
@@ -176,8 +244,17 @@ def _fit(job_id, plan, parts, key, turn=False, split=""):
     return plan
 
 
+# ---------------------------------------------------------------- creating a draft
+
 def create_draft(job_id, description="", family="auto", source="auto", model=""):
     """Create the initial best-effort articulation draft."""
+    # source model: one uploaded STL. source parts/auto: PartCrafter parts
+    # when present. Two or more parts are fitted; one part gets two guessed
+    # end joints. An explicit description that hits family words outranks
+    # older project text. Revision continues from any previous plan.
+    # description is capped at 600 characters by safe_text. describe_project
+    # concatenates title, brief, four recent feedback notes and, if needed,
+    # the original request, so classify has more than the latest sentence.
     description = safe_text(description, 600)
     text = describe_project(job_id, description)
     parts = []
@@ -195,14 +272,21 @@ def create_draft(job_id, description="", family="auto", source="auto", model="")
         bounds = measured["bounds"]
         for p in parts:
             p["lo"], p["hi"] = bounds[p["file"]]
+        # Combined AABB of every part, used by classify when keywords are absent
+        # and by the single-object branch as the object size.
         extents = [max(p["hi"][i] for p in parts) - min(p["lo"][i] for p in parts) for i in range(3)]
     # An explicit description outranks older project text.
+    # _hits against WORDS: if the user typed a family word, ignore stale
+    # brief/feedback that might describe a different subject.
     basis = description if description and any(jc._hits(w, description.lower()) for w in jc.WORDS.values()) else text
     plan = jc.draft_plan(basis, family, _size_from(description) or _size_from(text), extents)
     if len(parts) >= 2:
         _fit(job_id, plan, parts, parts_key(parts), _legacy_y_up(parts))
         plan["source"] = parts_key(parts)
         # The untouched PartCrafter files share the draft's frame unless they had to be stood up.
+        # Identity frames let later pins on those STLs skip a coordinate shift.
+        # Legacy Y-up files were rewritten by prepare, so their originals no
+        # longer match the draft and frames are left unset.
         if not _legacy_y_up(parts):
             plan["frames"] = {p["file"]: {"object": o["name"], "shift": [0, 0, 0]}
                               for p in parts for o in plan["objects"] if o["part"] == p["name"]}
@@ -210,6 +294,8 @@ def create_draft(job_id, description="", family="auto", source="auto", model="")
                 plan["frames"][_rel(f)] = {"object": "", "shift": [0, 0, 0]}
     elif parts:
         p = parts[0]
+        # One mesh cannot form seams. Drop the template joints and place two
+        # guessed end joints from single_object_guess.
         plan.update(mode="parts", joints=[], size_mm=round(max(extents), 1), objects=[{
             "name": p["name"], "file": p["file"], "shape": "mesh", "group": "Core",
             "center": [round((a + b) / 2, 2) for a, b in zip(p["lo"], p["hi"])],
@@ -224,6 +310,12 @@ def create_draft(job_id, description="", family="auto", source="auto", model="")
 
 
 def single_object_guess(family, extents):
+    """Two default joints on the long axis of a single STL.
+
+    Tall objects get top/bottom; otherwise the longer of Y or X gets the
+    two ends. Family picks the joint pair: humanoid ball+hinge, mechanical
+    swivel+hinge, animorphic ball+ball_hinge.
+    """
     x, y, z = extents
     if z >= max(x, y):
         ends = [("", 90, "top"), ("", 180, "bottom")]
@@ -256,11 +348,13 @@ def draft_for_parts(job_id):
 
 
 def wants_draft(job_id, prompt=""):
+    """True if new parts need a draft, or the prompt mentions articulation and none exists."""
     return needs_parts_draft(job_id) or (bool(jc.ARTICULATION_RE.search(prompt or "")) and not load_plan(job_id))
 
 
 def ensure_draft(job_id, prompt=""):
     """Draft automatically for new PartCrafter parts or the first request about articulation."""
+    # Failures return None so a chat turn is not aborted by a draft error.
     try:
         if needs_parts_draft(job_id):
             return draft_for_parts(job_id)
@@ -271,20 +365,32 @@ def ensure_draft(job_id, prompt=""):
         return None
 
 
+# ---------------------------------------------------------------- split, edit, guide
+
 SPLIT_RE = re.compile(r"\b(split|separate|unpair|un-pair|break apart|divide)\b", re.I)
 
 
 def split_object(job_id, plan, name):
     """Separate the pieces inside one part and refit the draft, keeping the user's choices."""
+    # Rebuilds a fresh template, refits with split=<part>, then copies user
+    # seam choices keyed by the unordered pair of part ids. Pins and other
+    # non-seam entries are moved onto the new object names, or onto the
+    # nearest object if the pin's original object disappeared.
+    # Only objects that still carry a part id can be split; template
+    # blockouts and separate pin STLs are rejected.
     target = next((o for o in plan["objects"] if o["name"] == name), None)
     if not target or not target.get("part"):
         raise ValueError("Name a part from the draft to split")
     parts = [{"name": o["part"], "file": o["file"]} for o in plan["objects"] if o.get("part")]
     fresh = jc.draft_plan(plan.get("description", ""), plan["family"])
+    # Drop the previous ". Fitted to N parts" suffix so the new fit can append
+    # its own count without stacking.
     fresh["reason"] = plan["reason"].split(". Fitted to")[0]
     _fit(job_id, fresh, parts, plan.get("source") or "parts", split=target["part"])
     old_part = {o["name"]: o.get("part") for o in plan["objects"]}
     new_name = {o["part"]: o["name"] for o in fresh["objects"]}
+    # User seam edits are keyed by the unordered pair of part ids, not object
+    # names, because split renames the pieces.
     kept = {frozenset((old_part.get(e["object"]), old_part.get(e["child"]))): e
             for e in plan["joints"] if e.get("contact_mm") and e["source"] == "user"}
     for e in fresh["joints"]:
@@ -299,6 +405,8 @@ def split_object(job_id, plan, name):
             moved = _nearest(fresh["objects"], e["pin_mm"])["name"]
         if moved:
             fresh["joints"].append({**e, "id": f"j{jc.next_index(fresh)}", "object": moved})
+    # Keep source, guidance history, pin/build counters. Drop per-object
+    # frames because object names changed; assembly-level frames stay.
     fresh.update(source=plan.get("source"), revision=plan["revision"], guidance=plan.get("guidance", []),
                  pins=plan.get("pins", 0), builds=plan.get("builds", 0),
                  frames={k: v for k, v in (plan.get("frames") or {}).items() if not v.get("object")})
@@ -307,6 +415,7 @@ def split_object(job_id, plan, name):
 
 
 def _commit(job_id, plan, note=""):
+    """Bump revision, drop the built-file list, optionally append guidance, save."""
     plan["revision"] = plan.get("revision", 1) + 1
     plan.pop("built", None)
     if note:
@@ -315,6 +424,7 @@ def _commit(job_id, plan, note=""):
 
 
 def _require(job_id):
+    """Load the plan or raise if the user has not created a draft yet."""
     plan = load_plan(job_id)
     if not plan:
         raise ValueError("Create a joint draft first")
@@ -322,6 +432,7 @@ def _require(job_id):
 
 
 def edit_plan(job_id, edit):
+    """Apply one structured edit (including split) and save. Returns (plan, [change])."""
     plan = _require(job_id)
     if edit.get("op") == "split":
         plan, change = split_object(job_id, plan, edit.get("object"))
@@ -332,6 +443,9 @@ def edit_plan(job_id, edit):
 
 def model_edits(plan, text, complete):
     """Ask the local model to turn free-form guidance into structured edits."""
+    # complete is a callable that returns model text. Only flat JSON objects
+    # are harvested; nested braces are ignored. At most 20 edits, keys limited
+    # to the apply_edit vocabulary. Update ops drop empty values.
     listing = "\n".join(f"{e['id']} {e['name']} on {e['object']}: {e['joint'] or e['add']} {e['cardinal']} {e['vertical'] or ''}" for e in plan["joints"][:30])
     prompt = (
         "Convert the user's guidance about an articulation draft into JSON edits.\n"
@@ -366,6 +480,18 @@ def model_edits(plan, text, complete):
 
 
 def guide(job_id, text, focus="", complete=None):
+    """Apply written guidance: optional splits, then jc.apply_guidance, then the model.
+
+    Works on a deepcopy so a failed later pin-style commit is not an issue
+    here; changes are saved only if at least one change succeeded. Unparsed
+    clauses are returned to the UI. complete, if given, is tried only when
+    the rule parser left clauses behind.
+    """
+    # Split is handled here rather than in apply_guidance because it needs
+    # the job id, geometry worker and a full refit. Template drafts have no
+    # source folder, so split clauses are left for the rule parser.
+    # deepcopy keeps a failed model edit from mutating the on-disk plan;
+    # _commit writes only when at least one change string was collected.
     text = safe_text(text, 1000)
     if not text:
         raise ValueError("Write some guidance first")
@@ -375,6 +501,8 @@ def guide(job_id, text, focus="", complete=None):
         remaining = []
         for clause in jc.split_clauses(text):
             hits = jc._mentions(clause, [o["name"] for o in plan["objects"]]) if SPLIT_RE.search(clause) else []
+            # Fallback: match the raw part_NN token with underscores turned
+            # into spaces, but only when the clause names no catalog joint.
             if SPLIT_RE.search(clause) and not hits and not jc.find_joints(clause):
                 hits = [(0, 0, o["name"]) for o in plan["objects"] if o.get("part") and o["part"].replace("_", " ") in clause.lower().replace("_", " ")]
             if hits and not jc.find_joints(clause):
@@ -383,6 +511,8 @@ def guide(job_id, text, focus="", complete=None):
                     split_changes.append(note)
                     continue
                 except ValueError as exc:
+                    # A lone split clause that fails is raised to the UI.
+                    # Mixed guidance records the error and keeps going.
                     if not split_changes and len(jc.split_clauses(text)) == 1:
                         raise
                     split_changes.append(str(exc))
@@ -399,6 +529,9 @@ def guide(job_id, text, focus="", complete=None):
                     changes.append(jc.apply_edit(plan, edit))
                 except (ValueError, TypeError):
                     continue
+                # Clearing unparsed after the first successful model edit
+                # matches the test that "looser up front" becomes a universal
+                # update with missed=[].
                 unparsed = []
         except Exception:
             pass
@@ -408,8 +541,13 @@ def guide(job_id, text, focus="", complete=None):
     return plan, changes, unparsed
 
 
+# ---------------------------------------------------------------- pins
+
 def pin_frame(plan, rel):
     """How coordinates in a viewed STL map onto the draft."""
+    # frames[rel] is written when a file is centred for export. Otherwise a
+    # draft object file or the preview itself is identity. Unknown files
+    # return None so _place_pin can treat them as separate objects.
     frame = (plan.get("frames") or {}).get(rel)
     if frame:
         return frame
@@ -422,29 +560,42 @@ def pin_frame(plan, rel):
 
 
 def _nearest(objects, point):
+    """Object whose AABB is closest to point; ties go to the smaller volume."""
     def dist(o):
         return sum(max(0.0, abs(p - c) - s / 2) ** 2 for p, c, s in zip(point, o["center"], o["size"]))
     return min(objects, key=lambda o: (dist(o), o["size"][0] * o["size"][1] * o["size"][2]))
 
 
 def _bounds(o):
+    """AABB min/max reconstructed from centre and size."""
     return ([c - s / 2 for c, s in zip(o["center"], o["size"])], [c + s / 2 for c, s in zip(o["center"], o["size"])])
 
 
 def _pin_args(payload):
+    """Pull note, joint, cardinal, vertical from a pin payload."""
     return (safe_text(payload.get("note") or "", 300), payload.get("joint") or "", payload.get("cardinal") or "", payload.get("vertical"))
 
 
 def _place_pin(plan, payload):
+    """Place or replace one pin on the in-memory plan. Does not save.
+
+    Viewer coordinates are shifted back into draft space using pin_frame.
+    If the STL is not in the draft, a separate object is added. Updating an
+    existing pin keeps the old id and name.
+    """
     rel = _check_stl(payload.get("file") or "")
     point = [float(v) for v in payload["point"]]
     frame = pin_frame(plan, rel)
     if frame:
+        # Written STLs were centred on the 270 mm bed. Subtract that shift
+        # so pin_mm stays in the draft's original millimetre frame.
         point = [p - s for p, s in zip(point, frame["shift"])]
         shared = [o for o in plan["objects"] if not o.get("separate")]
         wanted = frame["object"] or payload.get("object")
         obj = next((o for o in plan["objects"] if o["name"] == wanted), None) or _nearest(shared, point)
     else:
+        # Unknown STL: measure it, give it a unique stem name, and mark
+        # separate so render_draft leaves it out of the shared preview.
         lo, hi = _geometry({"op": "measure", "files": [rel]})["bounds"][rel]
         name = base = Path(rel).stem
         taken, n = {o["name"] for o in plan["objects"]}, 2
@@ -453,12 +604,17 @@ def _place_pin(plan, payload):
         obj = {"name": name, "file": rel, "shape": "mesh", "separate": True, "group": "Extras",
                "center": [round((a + b) / 2, 2) for a, b in zip(lo, hi)], "size": [round(b - a, 2) for a, b in zip(lo, hi)]}
         plan["objects"].append(obj)
+    # locate() on the object AABB supplies a heading fallback when the note
+    # and explicit cardinal/vertical are empty.
     spec = jc.parse_pin(*_pin_args(payload), fallback=jc.locate(*_bounds(obj), point))
     old = next((e for e in plan["joints"] if e["id"] == payload.get("id") and e.get("pin_mm")), None)
     if payload.get("id") and not old:
         raise ValueError("That pin no longer exists")
     entry = jc.add_pin(plan, obj["name"], point, spec, payload.get("size_mm"))
     if old:
+        # add_pin always appends a new entry. For an update, drop that new
+        # row, rewind the pin counter, and copy the new fields onto the old
+        # id and name so the UI pin list stays stable.
         plan["joints"].remove(entry)
         plan["pins"] -= 1
         old.update({**entry, "id": old["id"], "name": old["name"]})
@@ -468,6 +624,12 @@ def _place_pin(plan, payload):
 
 def apply_pins(job_id, pins):
     """Apply a batch of pins in one pass. Nothing is saved unless every pin is valid."""
+    # Validates every pin first. If there is no plan, tries a parts draft,
+    # then a single-model draft from the first pin's file with joints cleared.
+    # All-or-nothing: the first loop rejects a bad file, a missing XYZ, or
+    # an unparseable note before any draft is created. The Hero test drops
+    # a ball pin and a note pin with an empty note; parse_pin raises and
+    # the existing 6-joint draft is left unchanged.
     if not pins:
         raise ValueError("Drop at least one pin first")
     if len(pins) > 40:
@@ -484,6 +646,8 @@ def apply_pins(job_id, pins):
     if not plan:
         plan = draft_for_parts(job_id)
     if not plan:
+        # No PartCrafter parts: start from the first pin's STL and discard
+        # the two guessed end joints so the user's pins are the only entries.
         plan = create_draft(job_id, source="model", model=_check_stl(pins[0]["file"]))
         plan["joints"] = []
         plan["reason"] = "Started from your pins"
@@ -504,7 +668,14 @@ def add_pin(job_id, payload):
     return plan, changes, entries[0]
 
 
+# ---------------------------------------------------------------- build, coupon, summaries
+
 def build(job_id, only=""):
+    """Write printable STLs for the current draft into a new build folder.
+
+    only may name one object. Records frames so later pins on those files
+    map back. Does not re-render the preview (render=False).
+    """
     plan = _require(job_id)
     folder, slug = _folder(job_id)
     n = plan.get("builds", 0) + 1
@@ -525,6 +696,7 @@ def build(job_id, only=""):
 
 
 def coupon(job_id, joint, size=None):
+    """Write a sample STL for one catalog joint. Default size 12 mm."""
     kind = jc.resolve_joint(joint)
     folder, slug = _folder(job_id)
     out = folder / f"{slug}-{kind}-sample.stl"
@@ -533,6 +705,7 @@ def coupon(job_id, joint, size=None):
 
 
 def draft_message(plan):
+    """User-facing sentence after the first draft, mentioning pairs and uneven parts."""
     count = len(plan["joints"])
     article = "an" if plan["family"][0] in "aeiou" else "a"
     if plan.get("source"):
@@ -550,6 +723,7 @@ def draft_message(plan):
 
 
 def context(job_id):
+    """Short text block for the CAD agent: plan summary, object files, preview path."""
     plan = load_plan(job_id)
     if not plan:
         return ""

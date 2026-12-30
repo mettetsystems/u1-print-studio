@@ -1,3 +1,17 @@
+# ---------------------------------------------------------------------------
+# Role
+# ---------------------------------------------------------------------------
+# make test-pod checks. Mix of live loopback probes, source/HTML/skill
+# inventory strings, STL inspect/adjust, download sandboxing, project
+# memory, artifact packets, markup, LangGraph routing, and discover().
+# No GPU inference and no pod start.
+#
+# How it connects
+# ---------------
+# sys.path includes pod/ and the repo root. discover.local_host /
+# normalize_base / probe / discover. MemoryStore, artifacts, graph,
+# markup, files, inspect_stl. Temporary dirs isolate SQLite and files.
+# ---------------------------------------------------------------------------
 import json
 import os
 import sys
@@ -16,6 +30,11 @@ from discover import discover, local_host, normalize_base, probe  # noqa: E402
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Tiny OpenAI-style models list used by test_probe_local_openai_server.
+
+    GET /v1/models or /models returns {"data":[{"id":"local-test"}]}.
+    Any other path is 404. log_message is silenced.
+    """
     def do_GET(self):
         if self.path in {"/v1/models", "/models"}:
             body = json.dumps({"data": [{"id": "local-test"}]}).encode()
@@ -33,15 +52,24 @@ class Handler(BaseHTTPRequestHandler):
 
 class Tests(unittest.TestCase):
     def test_rejects_remote_endpoints(self):
+        """Protects local_host rejecting example.com and normalize_base
+        refusing https://api.openai.com/v1.
+        """
         self.assertFalse(local_host("example.com"))
         with self.assertRaises(ValueError):
             normalize_base("https://api.openai.com/v1")
 
     def test_accepts_loopback(self):
+        """Protects 127.0.0.1 as local and stripping a trailing /v1 from
+        the stored base URL.
+        """
         self.assertTrue(local_host("127.0.0.1"))
         self.assertEqual(normalize_base("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080")
 
     def test_probe_local_openai_server(self):
+        """Protects probe() against a real ThreadingHTTPServer on port 0
+        that advertises model local-test.
+        """
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -54,6 +82,10 @@ class Tests(unittest.TestCase):
             server.shutdown()
 
     def test_skill_and_mcp_manifest(self):
+        """Protects on-disk skill, MCP names, Containerfile, install/run/
+        stop scripts, Makefile targets, and many pod UI/API strings so a
+        missing feature flag fails the inventory check.
+        """
         skill = (ROOT / ".agents/skills/u1-design-local/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("u1-design-local", skill)
         self.assertIn("This pod is the sandbox", skill)
@@ -169,6 +201,10 @@ class Tests(unittest.TestCase):
         self.assertIn("data.detail", html)
 
     def test_inspect_and_adjust_stl(self):
+        """Protects inspect_file dimensions of a 10x20x30 box and
+        adjust_file scale=2 sit_on_bed leaving the source file in place.
+        Units: millimetres.
+        """
         import trimesh
         from inspect_stl import adjust_file, inspect_file
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,6 +219,9 @@ class Tests(unittest.TestCase):
             self.assertTrue(source.is_file())
 
     def test_download_paths_stay_in_project_folders(self):
+        """Protects safe_upload_name sanitizing spaces, rejecting .txt,
+        and safe_download rejecting parent traversal and pod/app.py.
+        """
         from files import safe_download, safe_upload_name
         self.assertEqual(safe_upload_name("Bracket Part.stl"), "Bracket_Part.stl")
         with self.assertRaises(ValueError):
@@ -193,6 +232,10 @@ class Tests(unittest.TestCase):
             safe_download("pod/app.py")
 
     def test_memory_job_dimension_isolation_and_restart(self):
+        """Protects per-job facts, rename, SQLite persistence across
+        MemoryStore instances, forget(), and write() dropping secrets
+        and /etc/passwd paths.
+        """
         from memory import MemoryStore, extract_facts, record_facts
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "u1-memory.sqlite"
@@ -221,6 +264,9 @@ class Tests(unittest.TestCase):
             self.assertIsNone(restarted.write(job_a, "file", "secret", "/etc/passwd"))
 
     def test_design_request_is_cad_or_part_refinement(self):
+        """Protects design_request_allowed: true for code-3d, false for
+        text-image-3d until record_parts, then true again.
+        """
         from artifacts import design_request_allowed, record_parts, set_pipeline
         from memory import MemoryStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +283,10 @@ class Tests(unittest.TestCase):
                 self.assertTrue(design_request_allowed(job_id))
 
     def test_graph_routes_checkpoints_and_resumes(self):
+        """Protects run_job asking for millimetres when sizes are missing,
+        checkpoint_stage restoring ask, then a patched run_code_3d finishing
+        the same job_id with 24 mm in memory. Route is forced to code-3d.
+        """
         import asyncio
         from unittest.mock import patch
         import graph
@@ -268,6 +318,9 @@ class Tests(unittest.TestCase):
                 self.assertIn("24 mm", done["memory"])
 
     def test_memory_retrieved_on_the_next_turn(self):
+        """Protects a second MemoryStore reading the 24 mm fact and job id
+        from the same SQLite file.
+        """
         from memory import MemoryStore, extract_facts, record_facts
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "u1-memory.sqlite"
@@ -280,6 +333,10 @@ class Tests(unittest.TestCase):
             self.assertIn(job_id, summary)
 
     def test_markup_tags_stay_local_and_preview(self):
+        """Protects save_item, apply_preview writing a file, get_job note,
+        rejection of ../README.md, and list_models skipping a fake STL
+        whose contents are not a mesh.
+        """
         import trimesh
         from markup import apply_preview, get_job, save_item
         with tempfile.TemporaryDirectory() as tmp:
@@ -315,6 +372,10 @@ class Tests(unittest.TestCase):
                 self.assertNotIn("outputs/final_car.stl", listed)
 
     def test_artifact_packet_replaces_raw_transcript(self):
+        """Protects record_* helpers, draft_chosen toggling, feedback in
+        context_packet, the instruction not to rely on a raw transcript,
+        and conversation.jsonl append/read.
+        """
         from artifacts import append_feedback, context_packet, record_brief, record_draft, record_request
         from memory import MemoryStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -355,6 +416,10 @@ class Tests(unittest.TestCase):
                 self.assertTrue((root / "data" / "artifacts" / job_id / "conversation.jsonl").is_file())
 
     def test_project_downloads_stay_in_project_folder(self):
+        """Protects ensure_project_outputs, project_file stripping host and
+        /app prefixes, list_downloads scoped to the job, empty list without
+        a job, and ignoring a memory row that points at another project.
+        """
         from artifacts import ensure_project_outputs, record_draft
         from files import list_downloads
         from memory import MemoryStore
@@ -391,6 +456,10 @@ class Tests(unittest.TestCase):
                 self.assertNotIn("outputs/other-project.stl", listed)
 
     def test_pipeline_busy_covers_in_flight_drafts(self):
+        """Protects pipeline_busy true for queued/drafting/reconstructing/
+        crafting and false for awaiting_approval, awaiting_mesh, failed.
+        Skips if LangGraph is not installed outside the pod image.
+        """
         try:
             from graph import pipeline_busy
         except ImportError:
@@ -404,6 +473,9 @@ class Tests(unittest.TestCase):
         self.assertFalse(pipeline_busy({"state": "failed"}))
 
     def test_discover_records_local_only(self):
+        """Protects discover() listing only loopback, localhost, or host.*
+        container gateway URLs. Hits the live machine; no remote APIs.
+        """
         report = discover()
         for item in report["endpoints"]:
             self.assertTrue(item["base_url"].startswith("http://127.") or "localhost" in item["base_url"]

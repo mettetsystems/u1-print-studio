@@ -1,9 +1,14 @@
 <!doctype html>
+<!-- Studio shell for the disconnected U1 skill pod. Served by GET / in pod/app.py. -->
+<!-- Markup and CSS live here. markup.js draws the STL viewer. joints.js owns the Joints tab and pin overlay. -->
+<!-- The inline script talks to /api routes on the same origin. -->
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 local skill</title>
 <style>
+/* ---- Reset, page chrome, and header controls. */
+/* [hidden] must beat display:flex and display:grid on the meter, pin box, workspaces and pipeline stages. */
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:#f3f4ef;color:#173330;font:14px system-ui}
 header,main,#statusbar{max-width:1320px;margin:auto;padding:8px 14px}
@@ -15,7 +20,10 @@ header input,header select,header button{width:auto;margin:0;padding:6px 8px}
 #pipelineTabs{display:flex;background:#dfe5dd;border-radius:10px;padding:3px;gap:3px}
 #pipelineTabs button{background:transparent;color:#173330;padding:6px 14px}
 #pipelineTabs button.on{background:#173330;color:#fff}
+/* Hidden duplicate project/pipeline controls. The inline script still binds to them. */
+/* #legacyPicks stays in the DOM because chooseProject and savePipeline still bind to #projectPick and #pipelinePick. */
 #legacyPicks{display:none}
+/* ---- Status bar, progress meter, and two-column workspace. */
 #statusbar{display:flex;gap:12px;align-items:center;padding-bottom:0;font-size:12px;color:#4a625d}
 #statusbar pre{margin:0;font:inherit}
 #projectInfo{white-space:nowrap}
@@ -24,6 +32,7 @@ header input,header select,header button{width:auto;margin:0;padding:6px 8px}
 #workProgressLabel{display:block;font-size:12px;margin-bottom:3px;color:#173330}
 .meter{height:6px;background:#d7dfd8;border-radius:8px;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:#7cb342;transition:width .2s}
+/* Indeterminate slide is used when GET /api/progress percent is missing or still below 12. */
 .meter.indeterminate i{width:35%;animation:slide 1.2s linear infinite}
 @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(280%)}}
 .workspace{display:grid;grid-template-columns:minmax(340px,5fr) 7fr;gap:10px;align-items:start}
@@ -37,6 +46,7 @@ p{margin:6px 0}
 .hint,#draftHint,#designHint,#reconInfo,#jointSummary,#downloadHint{font-size:13px;color:#4a625d}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,monospace;margin:6px 0}
 pre:empty{display:none}
+/* ---- Form controls, tabs, and numbered pipeline steps. */
 textarea,input,select,button{display:block;width:100%;font:inherit;border-radius:8px;padding:6px 8px;margin-top:4px}
 label{display:block;margin-top:6px;font-size:13px}
 textarea{min-height:60px;border:1px solid #ccd7d0;resize:vertical}
@@ -52,6 +62,8 @@ button.quiet{background:#e8ece6}
 #steps button::before{content:counter(step);margin-right:6px;opacity:.7}
 #steps button.done:not(.on){background:#e4f3c8}
 #steps button.done::after{content:" ✓"}
+/* ---- Viewer canvas, conversation, galleries, and part chips. */
+/* touch-action:none stops the page from scrolling while the user orbits or zooms the canvas. */
 #modelView{display:block;width:100%;height:min(62vh,560px);min-height:340px;border-radius:10px;background:#123632;touch-action:none}
 #viewerBar{display:flex;gap:8px;align-items:center}
 #viewerBar select{flex:1;min-width:0;margin:0}
@@ -72,8 +84,11 @@ img{max-width:100%;border-radius:8px;margin-top:6px}
 .partList button{width:auto;margin:0;padding:3px 9px;font-size:12px;background:#e8ece6}
 .partList button.on{background:#173330;color:#fff}
 details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
+/* ---- Pin overlay, explode bar, and joint catalog layout. */
+/* Extra [hidden] rules beat later display:grid/flex on the joint pane, pin box and pin button. */
 #jointPane[hidden],#jointWork[hidden],#pinBox[hidden],#pinMode[hidden]{display:none}
 #viewWrap{position:relative}
+/* pointer-events:none lets clicks pass through the overlay onto the canvas that owns hit testing. */
 .pinLayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #modelView.pinning{cursor:crosshair}
 #pinMode.on{background:#ffb020}
@@ -112,15 +127,19 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 #jointOut{max-height:120px;overflow:auto}
 #viewButtons button{margin:4px 0;padding:4px}
 #jointPane{display:grid;gap:12px}
+/* Without .picked, catalog Object/Direction pairs stay hidden until a joint tile is chosen. */
 #jointCatalog:not(.picked) .pair{display:none}
 #jointSetup{margin:0 0 4px}
 #cadWorkspace .col:last-child{position:sticky;top:8px}
+/* Later rules tighten the catalog after the first #jointGrid/#jointRows heights. */
 #jointGrid{max-height:230px}
 #jointRows{max-height:280px}
 #viewButtons{margin:6px 0}
 .pair>label{min-width:0}
 @media(max-width:860px){.workspace,#imageBody{grid-template-columns:1fr}#cadWorkspace .col:last-child{position:static}.jointRow{grid-template-columns:36px 1fr 1fr}main,header{padding:8px}#statusbar{flex-wrap:wrap}}
 </style>
+<!-- ---- Header: pipeline switch, project picker, create-project. -->
+<!-- Header: pipeline tabs call savePipeline(); project picker calls chooseProject(); Create posts POST /api/projects. -->
 <header>
   <b>U1 local skill</b>
   <nav id="pipelineTabs" aria-label="Pipeline">
@@ -136,12 +155,15 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     <option value="text-image-3d">Text-image-3D-PartCrafter</option>
   </select>
 </header>
+<!-- Hidden copies of the project and pipeline controls; CSS keeps this block display:none. -->
 <div id="legacyPicks">
   <label for="projectPick">Choose project</label><select id="projectPick"></select>
   <label for="pipelinePick">Choose pipeline</label>
   <select id="pipelinePick"><option value="code-3d">Agentic CAD</option><option value="text-image-3d">Text-image-3D-PartCrafter</option></select>
   <input id="projectName" placeholder="New project name"><button type="button" id="newProject">Create project</button>
 </div>
+<!-- Status row. refresh() rewrites #pipelineStatus unless GET /api/progress reports busy. -->
+<!-- Status: current project, busy meter, GPU/pipeline summary. Polled by refresh(). -->
 <div id="statusbar">
   <pre id="projectInfo">Create or select a project before sending a design request.</pre>
   <div id="workProgress" hidden>
@@ -151,6 +173,8 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
   <pre id="pipelineStatus" title="Pipeline status">Checking GPU pipeline…</pre>
 </div>
 <main>
+  <!-- Agentic CAD workspace. showWorkspace() mounts the shared viewer, conversation log and files card into the data-slot nodes. -->
+  <!-- ---- Agentic CAD workspace: Design, Adjust, Joints, Files beside the viewer slot. -->
   <div id="cadWorkspace" class="workspace">
     <div class="col">
       <nav class="tabs" id="cadTabs" aria-label="CAD tools">
@@ -159,6 +183,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
         <button type="button" data-tab="joints">Joints</button>
         <button type="button" data-tab="files">Files</button>
       </nav>
+      <!-- Design panel: chat form posts POST /api/chat with channel cad. Hidden when design_request is false. -->
       <div class="card" data-panel="design">
         <form id="chat">
           <h2><label for="prompt" style="margin:0;font:inherit">Design request</label></h2>
@@ -179,6 +204,8 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
           </details>
         </form>
       </div>
+      <!-- Adjust panel. Canvas clicks fill selectedHit. Save posts POST /api/markup. Preview posts POST /api/markup/preview. -->
+      <!-- Adjust tab: click-to-select markup saved through POST /api/markup. -->
       <div class="card" data-panel="adjust" hidden>
         <p class="hint">Click the model in the viewer to pick a spot, then describe the change.</p>
     <form id="markup">
@@ -197,11 +224,14 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
       <pre id="markupList">No markup yet.</pre>
     </form>
       </div>
+      <!-- Joints panel. joints.js fills the catalog, draft rows and pin overlay after GET /api/joints. -->
+      <!-- Joints tab: draft form and catalog. joints.js fills the empty grids. -->
       <div class="card" data-panel="joints" hidden>
   <section id="jointPane">
     <form id="jointForm" onsubmit="return false">
       <strong>Articulation draft</strong>
       <p id="jointSummary">Create a first draft of the joints for this figure.</p>
+      <!-- New draft group: description, family, source. Create joint draft posts POST .../joints/draft. -->
       <details id="jointSetup" open><summary>New draft</summary>
       <input id="jointDesc" aria-label="Figure description" placeholder="Describe the figure (optional), e.g. 7 inch armored knight">
       <div class="pair">
@@ -210,6 +240,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
       </div>
       <button type="button" id="jointDraft">Create joint draft</button>
       </details>
+        <!-- Hidden until a plan exists. Apply guidance posts .../joints/guide. Build posts .../joints/build. -->
       <div id="jointWork" hidden>
         <div id="jointRows"></div>
         <div id="jointSplit" hidden></div>
@@ -224,6 +255,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
       </div>
       <pre id="jointOut"></pre>
     </form>
+    <!-- Catalog form. Add posts .../joints/edit. Preview sample posts .../joints/sample. -->
     <form id="jointCatalog" onsubmit="return false">
       <strong>Joint catalog</strong>
       <div id="jointGroups"></div>
@@ -249,6 +281,8 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     <div class="col" data-slot="viewer"></div>
   </div>
 
+  <!-- Image to 3D to Parts workspace. Hidden while pipelineChoice is code-3d. -->
+  <!-- ---- Image to 3D to Parts workspace: four steps, draft gallery, later the viewer. -->
   <div id="imageWorkspace" hidden>
     <nav class="tabs" id="steps" aria-label="Pipeline steps">
       <button type="button" data-step="1">Describe</button>
@@ -259,6 +293,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     <div class="workspace" id="imageBody">
       <div class="col">
         <form id="pipeline">
+          <!-- Step 1: description, draft count, Flux submit, optional LoRA group. Submit calls sendAgentTurn. -->
           <div data-stage="1">
             <h2>Describe your object</h2>
             <textarea id="pipePrompt" aria-label="Object description" placeholder="A small owl figurine with a flat base"></textarea>
@@ -278,6 +313,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
               <p id="loraInfo" class="hint">Put genre LoRAs in inputs/loras or upload a .safetensors file.</p>
             </details>
           </div>
+          <!-- Step 2: feedback, simple redraft (Flux only) vs full redraft (chat model), Use selected image advances to step 3. -->
           <div data-stage="2" hidden>
             <h2>Review the images</h2>
             <p class="hint">Pick an image on the right, or ask for changes.</p>
@@ -289,12 +325,14 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
             </div>
             <button type="button" id="toMesh" disabled>Use selected image →</button>
           </div>
+          <!-- Step 3: reconstruction backend. Change posts POST /api/projects/{id}/recon. -->
           <div data-stage="3" hidden>
             <h2>Generate the 3D mesh</h2>
             <label>Reconstruction<select id="pipeRecon"><option value="triposr" selected>TripoSR</option><option value="trellis">TRELLIS.2-4B</option></select></label>
             <p id="reconInfo">TripoSR stays the default. TRELLIS.2-4B needs the RTX 5090.</p>
           </div>
           <h2 data-stage="4" hidden>Split into parts</h2>
+          <!-- Size and mesh detail stay visible on steps 3 and 4. Mesh detail change posts .../mesh-detail. -->
           <div data-stage="3 4" hidden>
             <div class="pair">
               <label>Longest side (mm)<input id="pipeMm" type="number" min="1" max="1000" value="100"></label>
@@ -305,6 +343,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
             <button type="button" id="approveFlux" disabled>Approve selected image and generate 3D</button>
             <button type="button" id="toParts" class="quiet" hidden>Mesh looks good →</button>
           </div>
+          <!-- Step 4: part count. Continue posts POST /api/projects/{id}/parts. -->
           <div data-stage="4" hidden>
             <label>Parts<input id="pipeParts" type="number" min="1" max="16" value="9"></label>
             <p class="hint">PartCrafter makes the plain parts. Joints are added in the first Agentic CAD draft.</p>
@@ -323,6 +362,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
         </div>
       </div>
       <div class="col">
+          <!-- Draft stage. Hidden on steps 3 and 4 when the viewer slot is shown instead. -->
         <div class="card" id="imageStage">
           <div id="imageEmpty">Your Flux drafts will appear here.</div>
           <img id="pipelineImage" hidden alt="Generated Flux draft">
@@ -333,6 +373,8 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     </div>
   </div>
 
+  <!-- Shared widgets. Hidden until showWorkspace() appends them into the active workspace slots. -->
+  <!-- Shared widgets moved between workspaces by showWorkspace(). Hidden until mounted. -->
   <div id="shared" hidden>
     <article id="viewerCard">
       <div id="viewerBar"><strong>Model</strong><select id="modelPick" aria-label="STL file"></select></div>
@@ -342,11 +384,13 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
         <button type="button" id="pinMode">Pin and note</button>
       </div>
       <div id="viewWrap"><canvas id="modelView"></canvas></div>
+      <!-- Explode slider and Names checkbox. joints.js binds them after the catalog loads. -->
       <div id="explodeBar" hidden>
         <label>Explode<input id="explode" type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
         <label><input id="explodeLabels" type="checkbox" checked>Names</label>
         <div id="explodeLegend"></div>
       </div>
+      <!-- Pin box. Apply posts .../joints/pins with the whole queue. Build pinned joints posts .../joints/build. -->
       <div id="pinBox" hidden>
         <p id="pinHint">Click the model to drop a pin.</p>
         <div id="pinForm" hidden>
@@ -369,6 +413,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
       <pre id="modelInfo">Choose an STL to inspect and tag.</pre>
     </article>
     <pre id="conversationLog">No conversation yet.</pre>
+    <!-- Files card: zip link, per-file downloads, inventory and system prompts from GET /api/status. -->
     <div id="filesCard">
       <strong>Downloads</strong>
       <p id="downloadHint">Select a project to see its files.</p>
@@ -386,6 +431,12 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 <script src="/markup.js"></script>
 <script src="/joints.js"></script>
 <script>
+// Inline studio controller. Talks to pod/app.py on the same origin.
+// Projects: GET/POST /api/projects. Chat: POST /api/chat.
+// Pipeline: POST /api/projects/{id}/reconstruct, /parts, /simple-redraft, /handoff.
+// Viewer STLs: GET /download/{path}. Status: GET /api/status and /api/progress.
+// markup.js owns the canvas. joints.js owns pins and the Joints tab.
+// ---- Cached DOM nodes and persisted session state.
 const inventory = document.getElementById('inventory');
 const reply = document.getElementById('reply');
 const pipelineOut = document.getElementById('pipelineOut');
@@ -394,6 +445,9 @@ const pipelineImage = document.getElementById('pipelineImage');
 const downloads = document.getElementById('downloads');
 const conversationLog = document.getElementById('conversationLog');
 const stlReport = document.getElementById('stlReport');
+// uploadedStl: last POST /api/upload path, appended to the next CAD prompt.
+// uploadedStl is a project-relative inputs/ path from POST /api/upload. jobId falls back to legacy u1JobId.
+// jobId: current project id, restored from localStorage.
 let uploadedStl = '';
 let jobId = localStorage.getItem('u1ProjectId') || localStorage.getItem('u1JobId') || '';
 const projectPick = document.getElementById('projectPick');
@@ -401,7 +455,11 @@ const projectPickHeader = document.getElementById('projectPickHeader');
 const pipelinePick = document.getElementById('pipelinePick');
 const pipelinePickHeader = document.getElementById('pipelinePickHeader');
 const projectInfo = document.getElementById('projectInfo');
+// pipelineChoice is code-3d or text-image-3d, persisted as u1Pipeline.
 let pipelineChoice = localStorage.getItem('u1Pipeline') || 'code-3d';
+// Normalize the pipeline id, sync both hidden and header selects, then show that workspace.
+// Input: path string. Side effects: localStorage, DOM, showWorkspace(). No API call.
+// Unknown path values collapse to code-3d so a stale localStorage value cannot mount a missing workspace.
 function syncPipelinePicks(path) {
   pipelineChoice = path === 'text-image-3d' ? 'text-image-3d' : 'code-3d';
   pipelinePick.value = pipelineChoice;
@@ -409,12 +467,21 @@ function syncPipelinePicks(path) {
   localStorage.setItem('u1Pipeline', pipelineChoice);
   showWorkspace();
 }
+// Short alias for document.getElementById used by the workspace helpers.
 const byId = id => document.getElementById(id);
+// shownWorkspace: last pipeline whose layout is mounted. cadTab: Design/Adjust/Joints/Files.
 let shownWorkspace = '';
 let cadTab = localStorage.getItem('u1CadTab') || 'design';
+// step: image-pipeline step 1..4. stepKey: fingerprint so followStep only auto-advances on real progress.
 let step = 1, stepKey = '', currentProject = {}, conversationRows = [];
+// True when the Agentic CAD workspace is the active pipeline.
 const inCad = () => pipelineChoice === 'code-3d';
+// Mount the CAD or image workspace and move the shared viewer, log, and files card into its slots.
+// No inputs. Side effects: hidden flags, DOM moves, optional reload of the current model.
+// Early return when this pipeline is already mounted, so the 5s poll does not move DOM nodes.
+// first is true only on boot: skip reload, conversation rewrite and camera snap on that pass.
 function showWorkspace() {
+  // Same pipeline already mounted: leave the shared nodes where they are.
   if (shownWorkspace === pipelineChoice) return;
   const first = !shownWorkspace;
   shownWorkspace = pipelineChoice;
@@ -423,21 +490,26 @@ function showWorkspace() {
   byId('cadWorkspace').hidden = !cad;
   byId('imageWorkspace').hidden = cad;
   document.querySelectorAll('#pipelineTabs button').forEach(b => { b.classList.toggle('on', b.dataset.pipeline === pipelineChoice); b.setAttribute('aria-pressed', b.dataset.pipeline === pipelineChoice); });
+  // append() moves the live nodes. There is only one viewer, one log and one files card.
   space.querySelector('[data-slot=viewer]').append(byId('viewerCard'));
   space.querySelector('[data-slot=conversation]').append(conversationLog);
   space.querySelector('[data-slot=files]').append(byId('filesCard'));
   byId('viewTop').textContent = cad ? 'Top view (default)' : 'Top view';
   byId('viewAngled').textContent = cad ? 'Angled view' : 'Angled view (default)';
+    // Pipeline switch after boot: restore design-request enablement, conversation, status, and the viewer.
   if (!first) {
     syncDesignRequest(currentProject);
     showConversation(conversationRows);
     refresh();
     if (viewer) viewer.setView(cad ? 'top' : 'angled');
+    // Clearing openedDraft lets refreshModels() reopen the joint preview after switching back to CAD.
     openedDraft = '';
     if (!cad && pendingMesh) openModel(pendingMesh);
     else if (selectedFile) loadSelected();
   }
 }
+// Called from the CAD tab click and from the canvas select handler. Unknown names fall back to design.
+// Show one CAD tab and persist it. Unknown tab names fall back to design.
 function showCadTab(tab) {
   if (!document.querySelector(`[data-panel=${tab}]`)) tab = 'design';
   cadTab = tab;
@@ -446,6 +518,9 @@ function showCadTab(tab) {
   document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== tab; });
   if (tab === 'design') conversationLog.scrollTop = conversationLog.scrollHeight;
 }
+// Show image-pipeline step n. data-stage may list several steps separated by spaces.
+// Steps 3 and 4 hide the draft gallery and reveal the viewer slot.
+// data-stage may list several step numbers separated by spaces, which is how size/detail stay on steps 3 and 4.
 function showStep(n) {
   step = Number(n);
   document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('on', Number(b.dataset.step) === step));
@@ -455,14 +530,22 @@ function showStep(n) {
   byId('imageWorkspace').querySelector('[data-slot=viewer]').hidden = !model;
   showHint();
 }
+// hint.kind is idle, wait, mesh, or done. showHint rewrites the text for the current step.
 let hint = {text: '', kind: ''};
+// Rewrite draftHint from hint.kind and the current image step. Hides the box when the text is empty.
+// Called from showStep() and showProjectDrafts(). Reads hint, step and selectedDraft; does not fetch.
 function showHint() {
   const box = byId('draftHint');
+  // After parts exist, steps 1-3 should not keep the done sentence; step 2 gets a redraft prompt instead.
   let text = hint.text;
+  // Mesh is ready but the user browsed back: step 2 offers reuse or redraft; step 1 stays quiet.
   if (hint.kind === 'done' && step < 4) text = step === 2 ? 'Redraft to start another round, or reuse the selected image.' : '';
+  // On step 4 with a mesh, the next action is choosing a part count.
   if (hint.kind === 'mesh' && step < 3) text = step === 2 ? 'Redraft for a different image, or reuse the selected one.' : '';
+  // Waiting for approval while looking at step 3: reconstruct needs a selected image.
   if (hint.kind === 'mesh' && step === 4) text = 'Choose how many parts to split the model into.';
   if (hint.kind === 'wait' && step === 3) text = selectedDraft ? 'Check the size and detail, then generate the mesh.' : 'Select an image in step 2 first.';
+  // Step 4 before a mesh exists: send the user back to reconstruct. Idle step 3 asks for an image.
   if (hint.kind === 'wait' && step === 1) text = '';
   if ((hint.kind === 'wait' || hint.kind === 'idle') && step === 4) text = 'Generate a 3D mesh in step 3 first.';
   if (hint.kind === 'idle' && step === 3) text = 'Select an image in step 2 first.';
@@ -470,34 +553,45 @@ function showHint() {
   box.hidden = !text;
   box.classList.toggle('finished', hint.kind === 'done' && step === 4);
 }
+// Advance the image steps from project.review, draft_images, mesh_file, and parts.
+// Manual step clicks stick until stepKey changes (new project, new first draft, or new mesh).
+// auto is the furthest step the project has reached. reached marks earlier steps done.
 function followStep(project) {
   const images = (project.draft_images || []).length;
   const review = project.review || 'idle';
   const meshReady = (review === 'awaiting_mesh' || review === 'done') && project.mesh_file;
+  // done with parts wins over mesh, mesh wins over images, images win over the describe step.
   const auto = review === 'done' && (project.parts || []).length ? 4 : meshReady ? 3 : images ? 2 : 1;
   const reached = review === 'done' && auto === 4 ? 4 : auto - 1;
   document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('done', Number(b.dataset.step) <= reached));
   // Move along only when the pipeline itself advances, so manual browsing sticks.
+  // Fingerprint: project id, auto step, first draft path, mesh path. Manual step clicks do not change it.
   const key = [project.id, auto, (project.draft_images || [])[0], project.mesh_file].join('|');
   if (key !== stepKey) { stepKey = key; showStep(auto); }
 }
+// Keep only STLs from the newest parts directory, collapsing resolution suffixes.
 function latestParts(parts) {
   const files = (parts || []).map(projectRel);
   if (!files.length) return [];
+  // Parent directory of a project-relative path, used to keep only the newest parts folder.
   const dir = f => f.slice(0, f.lastIndexOf('/'));
   const last = dir(files[files.length - 1]);
   const unique = new Map();
+  // Map key drops the resolution suffix so one chip remains per part; the last matching file wins.
   for (const f of files) if (dir(f) === last) unique.set(f.replace(/-(128|256|384|512)\.stl$/, '.stl'), f);
   return [...unique.values()];
 }
+// Short chip label: Part N, Assembled, Preview, or the file stem.
 function partName(f) {
   const stem = f.split('/').pop().replace(/\.stl$/i, '').replace(/-(128|256|384|512)$/, '');
   const m = stem.match(/(part_\d+|assembled|preview)/);
   return m ? m[1].replace('_', ' ').replace(/^./, c => c.toUpperCase()) : stem;
 }
+// Rebuild CAD and image part chips when the latestParts key changes.
 function showParts(parts) {
   const list = latestParts(parts);
   for (const id of ['cadParts', 'imageParts']) {
+    // dataset.key avoids wiping chip DOM on every 5s poll when the part list is unchanged.
     const box = byId(id);
     const key = list.join('|');
     if (box.dataset.key !== key) {
@@ -509,21 +603,26 @@ function showParts(parts) {
   byId('handoffCad').hidden = !list.length;
   markPart();
 }
+// Highlight the part chip whose data-file matches the STL currently in the viewer.
 function markPart() {
   document.querySelectorAll('.partList button').forEach(b => b.classList.toggle('on', b.dataset.file === selectedFile));
 }
+// Add path to the STL picker if needed, then load it into the viewer.
 async function openModel(path) {
   if (![...modelPick.options].some(option => option.value === path)) modelPick.add(new Option(path, path));
   modelPick.value = path;
   await loadSelected();
 }
+// Build <option> markup for the project pickers from GET /api/projects rows.
 function projectOptions(projects) {
   return '<option value="">Select a project</option>' + projects.map(item => `<option value="${item.id}">${item.title || item.id}</option>`).join('');
 }
+// Keep the hidden and header project selects on the same id.
 function syncProjectPicks(id) {
   projectPick.value = id || '';
   projectPickHeader.value = id || '';
 }
+// Set the current project id, persist it, and update the status line. Clears the legacy u1JobId key.
 function setProject(id, title) {
   jobId = id || '';
   if (jobId) localStorage.setItem('u1ProjectId', jobId);
@@ -532,6 +631,10 @@ function setProject(id, title) {
   syncProjectPicks(jobId);
   projectInfo.textContent = jobId ? (title || jobId) : 'Create or select a project to begin.';
 }
+// GET /api/projects and push the current project's drafts, LoRA, parts, and conversation into the UI.
+// GET /api/projects returns {projects: [project_payload, ...]}. Each row includes pipeline, parts, review,
+// draft_images, draft_chosen, lora, recon_backend, draft_count, mesh_detail, mesh_file, design_request,
+// output_dir and conversation [{at, role, channel, text}].
 async function refreshProjects() {
   const response = await fetch('/api/projects');
   const data = await response.json();
@@ -543,6 +646,7 @@ async function refreshProjects() {
   else if (jobId && !projects.some(item => item.id === jobId)) setProject('', '');
   const current = projects.find(item => item.id === jobId);
   currentProject = current || {};
+    // Saved pipeline on the project wins over localStorage so the workspace matches the server.
   if (current) {
     setProject(current.id, current.title);
     syncPipelinePicks(current.pipeline || pipelineChoice);
@@ -554,6 +658,7 @@ async function refreshProjects() {
     showProjectMeshDetail(current);
     syncDesignRequest(current);
     showConversation(current.conversation || []);
+    // No current project: clear every dependent panel rather than leaving the previous project's drafts on screen.
   } else {
     showParts([]);
     showProjectDrafts({});
@@ -565,6 +670,8 @@ async function refreshProjects() {
     showConversation([]);
   }
 }
+// Render conversation rows for the active channel (cad vs pipeline). Skip DOM writes if unchanged.
+// Channel cad is shown in Agentic CAD; pipeline in the image workspace. Rows with no channel appear in both.
 function showConversation(rows) {
   conversationRows = rows || [];
   const channel = inCad() ? 'cad' : 'pipeline';
@@ -573,10 +680,14 @@ function showConversation(rows) {
     const who = item.role === 'agent' ? 'Agent' : 'User';
     return `${who}: ${item.text || ''}`;
   }).join('\n\n') || 'No conversation yet.';
+  // Skip the DOM write when the text is unchanged so the 5s poll does not reset scroll position.
   if (conversationLog.textContent === text) return;
   conversationLog.textContent = text;
   conversationLog.scrollTop = conversationLog.scrollHeight;
 }
+// Enable the CAD prompt only in Agentic CAD when the project allows design_request.
+// Also asks joints.js to resync, because pin mode depends on the same allowed() flag.
+// design_request is false on the image pipeline until project parts exist. joints.sync() uses the same flag.
 function syncDesignRequest(project) {
   const allowed = inCad() && (!jobId || project.design_request !== false);
   const chat = document.getElementById('chat');
@@ -590,10 +701,13 @@ function syncDesignRequest(project) {
     ? 'Describe what to build, or refine a part from the Image → 3D → PartCrafter pipeline.'
     : 'Describe a part or figure to build. Include sizes in mm when you know them.';
 }
+// Restore the reconstruction backend select from the project payload. Defaults to TripoSR.
 function showProjectRecon(project) {
   const pick = document.getElementById('pipeRecon');
   pick.value = project.recon_backend === 'trellis' ? 'trellis' : 'triposr';
 }
+// POST /api/projects/{id}/recon with the chosen reconstruction backend.
+// Triggered by #pipeRecon change. POST {recon_backend}. Response is project_payload or {error}.
 async function saveRecon() {
   if (!jobId) {
     document.getElementById('reconInfo').textContent = 'Create or select a project before choosing a reconstruction model.';
@@ -603,32 +717,41 @@ async function saveRecon() {
   const data = await response.json();
   document.getElementById('reconInfo').textContent = data.error || (data.recon_backend === 'trellis' ? 'Using TRELLIS.2-4B for the next approved draft.' : 'Using TripoSR for the next approved draft.');
 }
+// Restore mesh detail if the saved value is one of 128, 256, 384, 512. Default 384.
 function showProjectMeshDetail(project) {
   const pick = document.getElementById('pipeRes');
   const detail = String(project.mesh_detail == null ? 384 : project.mesh_detail);
   if ([...pick.options].some(item => item.value === detail)) pick.value = detail;
 }
+// POST /api/projects/{id}/mesh-detail. No UI message on success.
+// Triggered by #pipeRes change. POST {mesh_detail}. The next refreshProjects() restores the select.
 async function saveMeshDetail() {
   if (!jobId) return;
   await fetch('/api/projects/' + jobId + '/mesh-detail', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mesh_detail: Number(document.getElementById('pipeRes').value)})});
 }
+// Restore the draft-count slider and its label. Default 3.
 function showProjectDraftCount(project) {
   const count = project.draft_count == null ? 3 : Number(project.draft_count);
   document.getElementById('draftCount').value = count;
   document.getElementById('draftCountValue').textContent = String(count);
 }
+// POST /api/projects/{id}/draft-count. Updates the scaler label immediately.
+// Triggered by #draftCount input. POST {draft_count}. Backend clamps to 1-6.
 async function saveDraftCount() {
   const count = document.getElementById('draftCount').value;
   document.getElementById('draftCountValue').textContent = count;
   if (!jobId) return;
   await fetch('/api/projects/' + jobId + '/draft-count', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({draft_count: count})});
 }
+// Restore LoRA name, strength, and trigger from the project if the name is still in the picker.
 function showProjectLora(project) {
   const pick = document.getElementById('loraPick');
   if ([...pick.options].some(item => item.value === (project.lora || ''))) pick.value = project.lora || '';
   document.getElementById('loraScale').value = project.lora_scale == null ? 1 : project.lora_scale;
   document.getElementById('loraTrigger').value = project.lora_trigger || '';
 }
+// GET /api/loras, rebuild the picker, then refreshProjects so the saved LoRA is reapplied.
+// GET /api/loras returns {loras: [{name, path, bytes}, ...]}. Then refreshProjects() reapplies the saved LoRA.
 async function refreshLoras() {
   const response = await fetch('/api/loras');
   const data = await response.json();
@@ -638,6 +761,8 @@ async function refreshLoras() {
   if ([...pick.options].some(item => item.value === current)) pick.value = current;
   refreshProjects();
 }
+// POST /api/projects/{id}/lora with name, strength, and trigger.
+// Triggered by LoRA name, strength and trigger changes. POST {lora, lora_scale, lora_trigger}.
 async function saveLora() {
   if (!jobId) {
     document.getElementById('loraInfo').textContent = 'Create or select a project before choosing a LoRA.';
@@ -651,24 +776,33 @@ async function saveLora() {
   const data = await response.json();
   document.getElementById('loraInfo').textContent = data.error || (data.lora ? `Using ${data.lora} at strength ${data.lora_scale}.` : 'Using base Flux with no LoRA.');
 }
+// selectedDraft: chosen Flux image path. pendingMesh: mesh or assembled STL to open.
+// shownMesh / openedDraft: last auto-opened paths so polling does not reload the viewer.
 let selectedDraft = '';
 let pendingMesh = '';
 let shownMesh = '', openedDraft = '';
+// Strip an absolute path down to outputs/... or inputs/... for download URLs.
 function projectRel(path) {
   const text = String(path || '').replace(/\\/g, '/');
   const idx = Math.max(text.lastIndexOf('/outputs/'), text.lastIndexOf('/inputs/'));
   if (idx >= 0) return text.slice(idx + 1);
   return text.replace(/^\/+/, '');
 }
+// Same-origin URL for GET /download/{path} after projectRel().
 function downloadUrl(path) {
   return '/download/' + projectRel(path);
 }
+// Paint the draft gallery, enable reconstruct/parts buttons, and set hint plus pendingMesh.
+// Gallery images load from GET /download/{path}. Does not itself fetch project state.
+// project is a GET /api/projects row, or {}. Gallery images load from GET /download/{path}.
 function showProjectDrafts(project) {
   const gallery = document.getElementById('draftGallery');
   const images = (project.draft_images || []).map(projectRel);
+  // draft_chosen false clears the selection even if draft_image still holds the last PNG.
   selectedDraft = project.draft_chosen ? projectRel(project.draft_image || '') : '';
   const galleryHtml = images.map((path, i) => `<button type="button" data-image="${path}" class="${path === selectedDraft ? 'selected' : ''}"><img src="${downloadUrl(path)}" alt="Flux draft ${i + 1}"></button>`).join('');
   if (gallery.dataset.html !== galleryHtml) { gallery.dataset.html = galleryHtml; gallery.innerHTML = galleryHtml; }
+  // waiting: drafts exist and review is awaiting_approval. finished: review is done. meshReady: mesh_file is set.
   const waiting = project.review === 'awaiting_approval' && images.length;
   const finished = project.review === 'done';
   const meshReady = (project.review === 'awaiting_mesh' || finished) && project.mesh_file;
@@ -678,6 +812,7 @@ function showProjectDrafts(project) {
   byId('toParts').hidden = !meshReady;
   followStep(project);
   showHint();
+  // hint.kind drives showHint() rewrites. text is the default sentence before those rewrites.
   hint = {kind: finished ? 'done' : meshReady ? 'mesh' : waiting ? 'wait' : 'idle', text: finished
     ? '3D assets created, move to Agentic CAD for further refinement'
     : meshReady
@@ -688,6 +823,7 @@ function showProjectDrafts(project) {
       : 'No image selected. Simple redraft keeps Flux loaded. Full redraft wakes Qwen and revises the brief. Select an image to revise that image, then approve it for 3D.')
     : 'Flux drafts appear here for approval before 3D reconstruction. Each new generation keeps the project name and the next number.'};
   pendingMesh = project.mesh_file ? projectRel(project.mesh_file) : '';
+  // Once parts exist, prefer the assembled STL so the viewer shows the figure rather than the raw mesh.
   const assembled = finished && latestParts(project.parts).find(f => /assembled/.test(f));
   if (assembled) pendingMesh = assembled;
   const preview = selectedDraft || projectRel(project.draft_image || '') || images[0] || '';
@@ -700,12 +836,16 @@ function showProjectDrafts(project) {
   byId('imageEmpty').hidden = !pipelineImage.hidden;
   pipelineJobId = project.pipeline_id || '';
 }
+// Persist the pipeline choice with POST /api/projects/{id}/pipeline, then refresh.
+// Called from pipeline tab clicks and both pipeline selects. POST {pipeline}, then refreshProjects().
 async function savePipeline(path) {
   syncPipelinePicks(path);
   if (!jobId) return;
   await fetch('/api/projects/' + jobId + '/pipeline', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pipeline: pipelineChoice})});
   refreshProjects();
 }
+// Switch projects: clear replies, reload markup, then refresh the rest of the UI.
+// Called from both project pickers. Clears replies, reloads markup, then projects and status. Does not POST.
 function chooseProject(id) {
   const projects = [...projectPick.options];
   const option = projects.find(item => item.value === id);
@@ -720,16 +860,21 @@ function chooseProject(id) {
 const modelPick = document.getElementById('modelPick');
 const modelInfo = document.getElementById('modelInfo');
 const markupList = document.getElementById('markupList');
+// viewer is the markup.js controller, or null if WebGL and 2D both failed.
 let viewer = null;
 try {
   viewer = u1markup.initMarkupViewer(document.getElementById('modelView'));
 } catch (error) {
   document.getElementById('modelInfo').textContent = error.message || 'The model viewer could not start.';
 }
+// selectedHit: last click in STL mm. selectedFile: viewer path. lastMarkupId: last saved markup row.
 let selectedHit = null;
 let selectedFile = '';
 let lastMarkupId = '';
 let selectedWhere = '';
+// Load the picked STL through GET /download/{path}. Passes joints.js scene() so a draft preview explodes.
+// Triggered by modelPick change, openModel() and refreshModels(). Fetches GET /download/{path}?t=timestamp.
+// Passes u1joints.scene(selectedFile) so a multi-part draft preview explodes.
 async function loadSelected() {
   selectedFile = modelPick.value;
   selectedHit = null;
@@ -740,8 +885,10 @@ async function loadSelected() {
   modelInfo.textContent = 'Loading ' + selectedFile + '…';
   try {
     const mesh = await viewer.load('/download/' + selectedFile + '?t=' + Date.now(), u1joints.scene(selectedFile));
+    // load() returns null when a newer load superseded this one.
     if (!mesh) return;
     const size = `${mesh.size.map(v => v.toFixed(1)).join(' × ')} mm · U1 bed 270 × 270 mm, model centered`;
+    // Multi-part meshes report assembled size. CAD single mesh adds compass help. Image pipeline is orbit only.
     modelInfo.textContent = mesh.parts
       ? `${mesh.parts.length} parts · ${mesh.size.map(v => v.toFixed(0)).join(' × ')} mm assembled\nDirections are measured from each part's own center. Drag to rotate, scroll to zoom.`
       : inCad()
@@ -752,18 +899,26 @@ async function loadSelected() {
     modelInfo.textContent = error.message || 'Could not load this STL.';
   }
 }
+// GET /api/models and group options into this project, uploads, and other files.
+// Auto-opens a new joint draft preview, else a newly arrived mesh, else keeps the current pick.
+// GET /api/models returns {files: [{path, bytes, url}, ...]}. Only path is used here.
 async function refreshModels() {
   const response = await fetch('/api/models');
   const data = await response.json();
   const current = modelPick.value;
   const dirs = [currentProject.output_dir, jobId && 'outputs/' + jobId].filter(Boolean).map(d => d + '/');
+  // True when an STL path sits under this project's output directory.
   const mine = f => dirs.some(d => f.startsWith(d));
   const all = (data.files || []).map(item => item.path);
+  // One picker option. Project files drop the outputs/<project>/ prefix in the label.
   const option = f => `<option value="${f}">${mine(f) ? f.split('/').slice(2).join('/') : f}</option>`;
+  // Optional optgroup; omitted when the list is empty so the picker stays short.
   const group = (label, list) => list.length ? `<optgroup label="${label}">${list.map(option).join('')}</optgroup>` : '';
   const listing = (group('This project', all.filter(mine)) + group('Uploads', all.filter(f => f.startsWith('inputs/'))) + group('Other files', all.filter(f => !mine(f) && !f.startsWith('inputs/')))) || '<option value="">No STL files yet</option>';
   if (modelPick.dataset.html !== listing) { modelPick.dataset.html = listing; modelPick.innerHTML = listing; }
+  // preferred() is loadedFor+plan.source, a change key rather than a file path.
   const draft = inCad() && u1joints.preferred();
+  // New draft key: open the preview. Else a newly arrived mesh. Else keep the current pick.
   if (draft && draft !== openedDraft) {
     openedDraft = draft;
     shownMesh = pendingMesh;
@@ -774,6 +929,8 @@ async function refreshModels() {
   } else if (current && [...modelPick.options].some(option => option.value === current)) modelPick.value = current;
   if (modelPick.value && modelPick.value !== selectedFile) await loadSelected();
 }
+// GET /api/markup?job_id= and list saved tags for the current project.
+// GET /api/markup?job_id= returns {job_id, items: [{id, file, tag, note, hit_mm, scale, translate, rotate, where?}]}.
 async function refreshMarkup() {
   if (!jobId) {
     markupList.textContent = 'Select a project first so markup can be saved.';
@@ -783,8 +940,12 @@ async function refreshMarkup() {
   const data = await response.json();
   markupList.textContent = (data.items || []).map(item => `${item.tag}: ${item.note || 'tagged'} (${item.file})`).join('\n') || 'No markup yet.';
 }
+// STL picker change: reload the viewer. Does not POST.
 modelPick.addEventListener('change', loadSelected);
+// Canvas select from markup.js. detail is {hit_mm, where:{cardinal, vertical, label}, object}.
+// Pin mode consumes the click via u1joints.drop. Otherwise CAD clicks open Adjust unless Joints is active.
 document.getElementById('modelView').addEventListener('select', event => {
+  // Pin mode consumes the click. Otherwise CAD clicks open Adjust unless the Joints tab is active.
   if (!inCad() || u1joints.drop(event.detail, selectedFile)) return;
   if (cadTab !== 'joints') showCadTab('adjust');
   selectedHit = event.detail.hit_mm;
@@ -792,6 +953,8 @@ document.getElementById('modelView').addEventListener('select', event => {
   u1joints.pick(event.detail.where, selectedFile);
   modelInfo.textContent = `Selected ${selectedWhere} (${selectedHit.join(', ')} mm)`;
 });
+// Adjust form submit. POST /api/markup body {job_id, item}. Success returns the markup job; failure {error}.
+// item uses hit_mm from the last click, translate [0,0,z], rotate [0,0,0].
 document.getElementById('markup').addEventListener('submit', async event => {
   event.preventDefault();
   if (!jobId) {
@@ -822,6 +985,7 @@ document.getElementById('markup').addEventListener('submit', async event => {
   lastMarkupId = data.items[data.items.length - 1].id;
   refreshMarkup();
 });
+// Preview click. POST /api/markup/preview body {job_id, id: lastMarkupId}. Success includes path of the new STL.
 document.getElementById('previewMarkup').addEventListener('click', async () => {
   if (!jobId || !lastMarkupId) {
     markupList.textContent = 'Save markup before previewing a manual adjustment.';
@@ -840,6 +1004,10 @@ document.getElementById('previewMarkup').addEventListener('click', async () => {
   if (selectedFile) modelInfo.textContent = 'Preview ' + modelInfo.textContent;
   refresh();
 });
+// Poll GET /api/status, then GET /api/outputs, then projects, models, and markup.
+// Called every 5 seconds and after most user actions.
+// 5s poll. GET /api/status returns sandbox, model.selected {label, base_url, model}, mcp[], pipeline, image, gpu, prompts.
+// Then GET /api/outputs?job_id= returns {files:[{path, bytes, url}], zip, output_dir}.
 async function refresh() {
   const response = await fetch('/api/status');
   const data = await response.json();
@@ -858,11 +1026,14 @@ async function refresh() {
     document.getElementById('chatPrompt').textContent = data.prompts.chat || '';
     document.getElementById('imagePrompt').textContent = data.prompts.image || '';
   }
+  // pipeline.service false: the GPU pipeline process is down.
   const pipe = data.pipeline || {};
   if (!pipe.service) {
     pipelineStatus.textContent = pipe.error || 'Pipeline service is offline. Run make pipeline.';
   } else {
+    // Drop the NVIDIA GeForce prefix so the status line fits the GPU model name.
     const shortGpu = name => String(name || 'none').replace(/^NVIDIA GeForce\s+/i, '');
+    // route is {path, ready, reason, gpus}. gpus.image/recon/parts are {name, ...} or null.
     const route = pipe.route || {};
     const ready = route.ready ? 'ready' : 'not ready';
     const imageGpu = shortGpu(pipe.gpus && pipe.gpus.image && pipe.gpus.image.name);
@@ -876,6 +1047,7 @@ async function refresh() {
     ].join(' · ');
     const gpu = data.gpu || {};
     const owner = gpu.owner ? `GPU: ${gpu.owner}` : 'GPU: idle';
+    // While lastProgress.busy, leave #pipelineStatus alone so refreshProgress() detail text is not overwritten.
     if (!(lastProgress && lastProgress.busy)) {
       const full = [
         `${route.path || 'code-3d'} · ${ready}`,
@@ -885,6 +1057,7 @@ async function refresh() {
         owner,
       ].filter(Boolean);
       pipelineStatus.title = full.join('\n');
+      // CAD status is the served model and MCP count. Image status is GPU readiness.
       pipelineStatus.textContent = inCad()
         ? [sandbox.served_model || 'No model', `${data.mcp.filter(m => m.ok).length}/${data.mcp.length} tool servers ready`, owner].join(' · ')
         : route.ready ? [`GPU pipeline ready`, `${imageGpu} + ${reconGpu}`, owner].join(' · ') : full.slice(0, 2).join(' · ');
@@ -905,10 +1078,14 @@ async function refresh() {
   refreshModels();
   refreshMarkup();
 }
+// Hidden and header project pickers both call chooseProject.
 projectPick.addEventListener('change', () => chooseProject(projectPick.value));
 projectPickHeader.addEventListener('change', () => chooseProject(projectPickHeader.value));
+// Hidden and header pipeline pickers both call savePipeline.
 pipelinePick.addEventListener('change', () => savePipeline(pipelinePick.value));
 pipelinePickHeader.addEventListener('change', () => savePipeline(pipelinePickHeader.value));
+// Handoff click. POST /api/projects/{id}/handoff body {}. Success {reply, parts, plan, stage, route}.
+// Then switch to CAD Joints and u1joints.adopt(plan).
 document.getElementById('handoffCad').addEventListener('click', async () => {
   if (!jobId) {
     projectInfo.textContent = 'Create or select a project before sending a design request.';
@@ -934,6 +1111,8 @@ document.getElementById('handoffCad').addEventListener('click', async () => {
   }
   refresh();
 });
+// POST /api/projects with title and the current pipeline. Selects the new id on success.
+// Called from both Create project buttons. POST /api/projects body {title, pipeline}. Success is project_payload.
 async function createProject(title) {
   const name = String(title || '').trim();
   if (!name) {
@@ -956,13 +1135,17 @@ async function createProject(title) {
   refreshMarkup();
   await refresh();
 }
+// Hidden Create project button uses #projectName.
 document.getElementById('newProject').addEventListener('click', async () => {
   await createProject(document.getElementById('projectName').value);
 });
+// Header Create project prefers the header name field, then the hidden field.
 document.getElementById('newProjectHeader').addEventListener('click', async () => {
   const headerName = document.getElementById('projectNameHeader').value.trim();
   await createProject(headerName || document.getElementById('projectName').value);
 });
+// Design form submit. POST /api/chat body {prompt, job_id, channel:'cad'}.
+// Success is run_job: reply, job_id, stage, route, files, error, conversation. 409 if the turn lock is held.
 document.getElementById('chat').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!jobId) {
@@ -970,10 +1153,12 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
     return;
   }
   reply.textContent = 'Working locally…';
+  // An uploaded STL path is appended so the agent inspects that file and writes adjustments under outputs.
   let prompt = document.getElementById('prompt').value;
   if (uploadedStl) {
     prompt += `\n\nUse the existing STL at ${uploadedStl}. Inspect it first, keep the original, and write adjustments under this project's outputs folder.`;
   }
+  // designSend can be disabled by syncDesignRequest or setPipelineBusy; show the hint instead of posting.
   if (document.getElementById('designSend').disabled) {
     reply.textContent = document.getElementById('designHint').textContent;
     return;
@@ -982,16 +1167,19 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
     reply.textContent = 'This project is already working on a request. Wait for it to finish.';
     return;
   }
+  // Disable send buttons, show an indeterminate meter, poll GET /api/progress every 700 ms.
   setPipelineBusy(true);
   showWorkProgress({busy: true, indeterminate: true, percent: 4, message: 'Working with the agent…'});
   const progressTimer = setInterval(refreshProgress, 700);
   try {
     const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'cad'})});
     const data = await response.json();
+    // If the backend echoed a job_id, persist it and reload markup for that id.
     if (data.job_id) {
       setProject(data.job_id, projectPick.selectedOptions[0] ? projectPick.selectedOptions[0].textContent : data.job_id);
       refreshMarkup();
     }
+    // Prefix Stage/Route when present. Fall back to error or the raw JSON if reply is empty.
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     refresh();
   } finally {
@@ -1000,9 +1188,13 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
     refreshProgress();
   }
 });
+// pipelineJobId: last pipeline service job. agentBusy: a chat or pipeline POST is in flight.
+// lastProgress: latest GET /api/progress payload, used to keep refresh() from overwriting busy status text.
 let pipelineJobId = '';
 let agentBusy = false;
 let lastProgress = null;
+// Disable draft/redraft/reconstruct buttons while busy. continueParts uses pendingMesh here,
+// while showProjectDrafts uses meshReady, so the two checks can disagree until the next refresh.
 function setPipelineBusy(busy) {
   agentBusy = busy;
   document.getElementById('pipeDraft').disabled = busy;
@@ -1012,6 +1204,8 @@ function setPipelineBusy(busy) {
   document.getElementById('continueParts').disabled = busy || !pendingMesh;
   document.getElementById('designSend').disabled = busy || byId('chat').hidden;
 }
+// Show or hide the progress meter. Indeterminate when percent is missing or below 12.
+// data is GET /api/progress: busy, percent, message, detail, elapsed, indeterminate, stage.
 function showWorkProgress(data) {
   const box = document.getElementById('workProgress');
   const busy = Boolean(data && data.busy) || agentBusy;
@@ -1023,6 +1217,8 @@ function showWorkProgress(data) {
   document.getElementById('workProgressMeter').classList.toggle('indeterminate', Boolean(!data || data.indeterminate || percent < 12));
   document.getElementById('workProgressFill').style.width = percent + '%';
 }
+// GET /api/progress for the current project. Failures keep a generic busy meter if agentBusy.
+// 1s poll. GET /api/progress?job_id=. Failures keep a generic meter if agentBusy.
 async function refreshProgress() {
   try {
     const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
@@ -1034,6 +1230,8 @@ async function refreshProgress() {
     if (agentBusy) showWorkProgress({busy: true, indeterminate: true, message: 'Working…'});
   }
 }
+// If a pipeline job is waiting for review, show GET /api/pipeline/{id}/image.
+// data may include pipeline {id, state, report}. When review is waiting, load GET /api/pipeline/{id}/image.
 function showPipelineReview(data) {
   const pipe = data.pipeline || {};
   if (pipe.id) pipelineJobId = pipe.id;
@@ -1044,6 +1242,8 @@ function showPipelineReview(data) {
   }
   if (data.reply || data.error) pipelineOut.textContent = data.reply || data.error;
 }
+// POST /api/chat on the pipeline channel, optionally with the selected draft image.
+// Used by pipeline form submit and Full redraft. POST /api/chat channel pipeline, image: selectedDraft.
 async function sendAgentTurn(prompt) {
   if (!jobId) {
     pipelineOut.textContent = 'Create or select a project before sending a design request.';
@@ -1072,11 +1272,14 @@ async function sendAgentTurn(prompt) {
     refreshProgress();
   }
 }
+// Step 1 form submit. Prefixes a collaboration instruction, then sendAgentTurn. Does not reconstruct.
 document.getElementById('pipeline').addEventListener('submit', async (event) => {
   event.preventDefault();
   const prompt = 'Use text-image-3d and collaborate with me on a Flux draft. ' + document.getElementById('pipePrompt').value;
   await sendAgentTurn(prompt);
 });
+// POST /api/projects/{id}/simple-redraft. Keeps Flux loaded; does not wake the chat model.
+// Simple redraft. POST .../simple-redraft body {feedback, image}. Keeps Flux loaded; Qwen stays asleep.
 async function sendSimpleRedraft() {
   const feedback = document.getElementById('pipeFeedback').value.trim();
   if (!feedback) {
@@ -1111,7 +1314,9 @@ async function sendSimpleRedraft() {
     refreshProgress();
   }
 }
+// Simple redraft click: Flux-only revision.
 document.getElementById('simpleRedraft').addEventListener('click', sendSimpleRedraft);
+// Full redraft click: require feedback, then sendAgentTurn so the chat model rewrites the brief.
 document.getElementById('fullRedraft').addEventListener('click', async () => {
   const feedback = document.getElementById('pipeFeedback').value.trim();
   if (!feedback) {
@@ -1123,6 +1328,7 @@ document.getElementById('fullRedraft').addEventListener('click', async () => {
     : 'Revise the current Flux draft from this feedback: ' + feedback;
   await sendAgentTurn(prompt);
 });
+// Gallery click. POST .../draft body {image}. Clicking the selected thumbnail clears draft_chosen.
 document.getElementById('draftGallery').addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-image]');
   if (!button || !jobId) return;
@@ -1134,7 +1340,10 @@ document.getElementById('draftGallery').addEventListener('click', async (event) 
   }
   refreshProjects();
 });
+// Shared POST helper for reconstruct and parts. path is /reconstruct or /parts.
+// Shared helper for Approve and Continue. path is /reconstruct or /parts. Backend waits for the pipeline job.
 async function runPipelineStep(path, busyText, body) {
+  // Both steps require a project and an idle agent.
   if (!jobId) {
     pipelineOut.textContent = 'Create or select a project before sending a design request.';
     return;
@@ -1156,6 +1365,7 @@ async function runPipelineStep(path, busyText, body) {
     const data = await response.json();
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
+    // Clear shownMesh and selectedFile so refreshModels() opens the newly written mesh or parts.
     shownMesh = '';
     selectedFile = '';
     await refresh();
@@ -1166,6 +1376,7 @@ async function runPipelineStep(path, busyText, body) {
     refreshProgress();
   }
 }
+// Approve click. POST .../reconstruct body {image, longest_mm, resolution, recon_backend}.
 document.getElementById('approveFlux').addEventListener('click', async () => {
   if (!selectedDraft) {
     pipelineOut.textContent = 'Select a Flux image before reconstructing the 3D mesh.';
@@ -1178,6 +1389,7 @@ document.getElementById('approveFlux').addEventListener('click', async () => {
     recon_backend: document.getElementById('pipeRecon').value,
   });
 });
+// Continue click. POST .../parts body {longest_mm, num_parts, resolution}. Requires pendingMesh.
 document.getElementById('continueParts').addEventListener('click', async () => {
   if (!pendingMesh) {
     pipelineOut.textContent = 'Reconstruct and inspect the mesh before PartCrafter.';
@@ -1189,12 +1401,14 @@ document.getElementById('continueParts').addEventListener('click', async () => {
     resolution: Number(document.getElementById('pipeRes').value),
   });
 });
+// Reconstruction, draft count, mesh detail and LoRA controls persist on change.
 document.getElementById('pipeRecon').addEventListener('change', saveRecon);
 document.getElementById('draftCount').addEventListener('input', saveDraftCount);
 document.getElementById('pipeRes').addEventListener('change', saveMeshDetail);
 document.getElementById('loraPick').addEventListener('change', saveLora);
 document.getElementById('loraScale').addEventListener('change', saveLora);
 document.getElementById('loraTrigger').addEventListener('change', saveLora);
+// Add LoRA. Multipart POST /api/loras field file. Success {name, path, bytes}. Then saveLora().
 document.getElementById('uploadLora').addEventListener('click', async () => {
   const file = document.getElementById('loraFile').files[0];
   if (!file) {
@@ -1214,6 +1428,7 @@ document.getElementById('uploadLora').addEventListener('click', async () => {
   document.getElementById('loraPick').value = data.name;
   await saveLora();
 });
+// Upload STL. Multipart POST /api/upload. Success {path, bytes, inspect}. Path is appended to the next CAD prompt.
 document.getElementById('uploadStl').addEventListener('click', async () => {
   const file = document.getElementById('stlFile').files[0];
   if (!file) {
@@ -1234,8 +1449,11 @@ document.getElementById('uploadStl').addEventListener('click', async () => {
   refresh();
   refreshModels();
 });
+// Top and Angled view buttons snap the viewer camera. No-op if the viewer failed to start.
 document.getElementById('viewTop').addEventListener('click', () => viewer && viewer.setView('top'));
 document.getElementById('viewAngled').addEventListener('click', () => viewer && viewer.setView('angled'));
+// Hand joints.js the project id, viewer, and a notes() callback that submits the CAD form.
+// Host callbacks for joints.js. notes() appends pin-note text to the CAD prompt and submits the chat form.
 u1joints.init({
   jobId: () => jobId,
   allowed: () => !document.getElementById('chat').hidden,
@@ -1259,11 +1477,14 @@ u1joints.init({
   },
   pins: list => viewer && viewer.setPins(list),
 });
+// Pipeline tabs, CAD tabs and image steps: closest button drives savePipeline, showCadTab or showStep.
 byId('pipelineTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) savePipeline(b.dataset.pipeline); });
 byId('cadTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showCadTab(b.dataset.tab); });
 byId('steps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showStep(b.dataset.step); });
+// Use selected image advances to step 3. Mesh looks good advances to step 4. Neither starts a GPU job.
 byId('toMesh').addEventListener('click', () => showStep(3));
 byId('toParts').addEventListener('click', () => showStep(4));
+// Image part chip opens that STL. CAD part chip also prefixes the prompt with Working on <path>.
 byId('imageParts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) openModel(b.dataset.file); });
 byId('cadParts').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1273,8 +1494,11 @@ byId('cadParts').addEventListener('click', e => {
   prompt.value = `Working on ${b.dataset.file}: ${rest}`;
   prompt.focus();
 });
+// Enter in the header name field clicks Create project. Enter in a pipeline INPUT must not submit Flux.
 byId('projectNameHeader').addEventListener('keydown', e => { if (e.key === 'Enter') byId('newProjectHeader').click(); });
 byId('pipeline').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); });
+// Boot: restore pipeline and CAD tab, load LoRAs, then poll progress every 1s and status every 5s.
+// Boot: pipeline workspace, CAD tab, step 1, LoRAs, status, progress. Progress 1s; status 5s.
 syncPipelinePicks(pipelineChoice);
 if (!inCad() && viewer) viewer.setView('angled');
 showCadTab(cadTab);

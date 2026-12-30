@@ -1,3 +1,18 @@
+# ---------------------------------------------------------------------------
+# Role
+# ---------------------------------------------------------------------------
+# make test-pipeline unit tests. No Flux sampling and no PartCrafter
+# inference: GPU assignment, routing, status flags, part export, prompts,
+# GPU coordinator hand-off, image-endpoint memory guards, developer-mode
+# clamps, source-image sandboxing, interrupted-job repair, launch source
+# checks, project folder names, and LoRA filename rules.
+#
+# How it connects
+# ---------------
+# gpu_assign, mini_pipeline, prompts, image_service, gpu_coord, u1_dev,
+# asset_names, pipeline_service, lora. craft_pipeline is patched so
+# craft_parts returns a temp kit of GLB boxes.
+# ---------------------------------------------------------------------------
 import os
 import unittest
 from unittest.mock import patch
@@ -10,6 +25,11 @@ import image_service
 
 class Tests(unittest.TestCase):
     def test_assign_prefers_larger_gpu_for_image_and_parts(self):
+        """Protects assign(): 5090 takes image and parts, 2070 takes recon.
+
+        sufficient() is true for this pair. route(..., ready=True) selects
+        text-image-3d; ready=False stays on code-3d until GPU install.
+        """
         gpus = [
             {"index": "0", "name": "NVIDIA GeForce RTX 2070", "uuid": "GPU-2070", "memory_mb": 8192},
             {"index": "1", "name": "NVIDIA GeForce RTX 5090", "uuid": "GPU-5090", "memory_mb": 32607},
@@ -23,6 +43,9 @@ class Tests(unittest.TestCase):
         self.assertTrue(route(gpus, ready=False)["path"] == "code-3d")
 
     def test_small_gpu_uses_code_3d(self):
+        """Protects the 8 GB-only and empty-GPU cases: sufficient is false,
+        route stays code-3d, find_5090 needs the name 5090 and >= 24000 MB.
+        """
         gpus = [{"index": "0", "name": "NVIDIA GeForce RTX 2070", "uuid": "GPU-2070", "memory_mb": 8192}]
         self.assertFalse(sufficient(gpus))
         self.assertEqual(route(gpus, ready=True)["path"], "code-3d")
@@ -37,6 +60,7 @@ class Tests(unittest.TestCase):
         ]))
 
     def test_status_reports_setup_flags(self):
+        """Protects mini_pipeline.status keys used by the UI and skill."""
         report = status()
         self.assertIn("text_env", report)
         self.assertIn("partcrafter_env", report)
@@ -45,6 +69,11 @@ class Tests(unittest.TestCase):
         self.assertIn("gpus", report)
 
     def test_partcrafter_writes_plain_upright_parts(self):
+        """Protects craft_pipeline export: no joints/cuts, named STLs,
+        GLB Y-up rotated so the translated head sits above Z=70 mm after
+        scaling the kit to longest_mm=100, and a second call bumps generation.
+        Units: millimetres after export_part_stls scales the combined bounds.
+        """
         import tempfile
         from pathlib import Path
         import trimesh
@@ -77,6 +106,9 @@ class Tests(unittest.TestCase):
             self.assertTrue(Path(parts["files"][0]).is_file())
 
     def test_default_prompts_target_printable_models(self):
+        """Protects shipped prompt text: printable 3D, Flux draft,
+        reconstruction-ready image brief, Subject line, millimetres in chat.
+        """
         prompts = catalog()
         self.assertIn("printable 3D model", prompts["chat"])
         self.assertIn("Flux draft", prompts["chat"])
@@ -86,6 +118,9 @@ class Tests(unittest.TestCase):
         self.assertIn("millimeters", chat_system("skill body"))
 
     def test_gpu_coordinator_hands_off_qwen_and_flux(self):
+        """Protects occupy('flux'): claim switches to flux, exit restores
+        qwen, depth returns to 0. File locks and _switch are mocked.
+        """
         import gpu_coord
         calls = []
 
@@ -105,6 +140,11 @@ class Tests(unittest.TestCase):
             self.assertEqual(gpu_coord._DEPTH, 0)
 
     def test_image_endpoint_starts_offloaded(self):
+        """Protects image_service.status defaults and generate() kwargs.
+
+        Also checks img2img is built from FluxImg2ImgPipeline sharing
+        PIPE.transformer, and that from_pipe is not used in the module.
+        """
         report = image_service.status()
         self.assertTrue(report["service"])
         self.assertFalse(report["loaded"])
@@ -121,6 +161,10 @@ class Tests(unittest.TestCase):
         self.assertIn("transformer=PIPE.transformer", source)
 
     def test_flux_refuses_to_start_when_host_memory_is_low(self):
+        """Protects ensure_memory: load needs LOAD_HOST_MB (default 28000),
+        generate needs GEN_HOST_MB (default 4096). 512 and 1024 MB available
+        must raise RuntimeError.
+        """
         with patch.object(image_service, "host_memory", return_value={"available_mb": 512, "swap_free_mb": 0}):
             try:
                 image_service.ensure_memory(need_load=True)
@@ -135,6 +179,9 @@ class Tests(unittest.TestCase):
                 self.assertIn("Not enough system memory for Flux", str(exc))
 
     def test_flux_unloads_when_weights_leave_bf16_or_rss_is_high(self):
+        """Protects ensure_bf16 rejecting float32 weights and ensure_rss
+        rejecting RSS above RSS_LIMIT_MB (default 42000).
+        """
         class FakeWeight:
             dtype = "float32"
 
@@ -158,6 +205,9 @@ class Tests(unittest.TestCase):
                 self.assertIn("system memory", str(exc))
 
     def test_developer_mode_uses_smaller_drafts(self):
+        """Protects U1_DEV aliases, 512 vs 896 drafts, draft count 3,
+        clamp ranges, and PartCrafter token/octree maps for 384 and 512.
+        """
         from u1_dev import chat_alias, draft_count, enabled, image_size
         with patch.dict(os.environ, {"U1_DEV": "1", "U1_DRAFT_COUNT": ""}, clear=False):
             self.assertTrue(enabled())
@@ -180,6 +230,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(partcrafter_detail(512)["hierarchical_octree_depth"], 10)
 
     def test_source_image_stays_in_project_folders(self):
+        """Protects resolve_source_image against parent traversal and
+        non-image paths such as pod/index.html.
+        """
         from image_service import resolve_source_image
         try:
             resolve_source_image("../README.md")
@@ -193,6 +246,10 @@ class Tests(unittest.TestCase):
             pass
 
     def test_interrupted_pipeline_jobs_are_failed_on_restart(self):
+        """Protects repair_interrupted_jobs: in-flight states become failed
+        with 'Interrupted by service shutdown'. awaiting_approval and
+        awaiting_mesh stay put so a review can resume.
+        """
         from pipeline_service import repair_interrupted_jobs
         jobs = {
             "a": {"state": "drafting"},
@@ -211,6 +268,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(jobs["f"]["state"], "failed")
 
     def test_partcrafter_launch_includes_vendor_src(self):
+        """Protects source-level contracts: craft_parts prepends vendor to
+        PYTHONPATH; finish_pipeline calls recon then craft; reconstruct
+        does not craft; craft_pipeline requires a reviewed mesh and 1-16
+        parts with default 9.
+        """
         source = __import__("inspect").getsource(__import__("mini_pipeline").craft_parts)
         self.assertIn('merged_env["PYTHONPATH"]', source)
         self.assertIn("str(vendor)", source)
@@ -225,6 +287,9 @@ class Tests(unittest.TestCase):
         self.assertIn("Use 1 to 16 parts", parts)
 
     def test_project_assets_use_name_and_generation_count(self):
+        """Protects slug, project folder, generation 01/02, and a second
+        job with the same title getting Owl-figurine-2.
+        """
         import tempfile
         from pathlib import Path
         from asset_names import next_generation_folder, project_folder, project_slug
@@ -243,6 +308,9 @@ class Tests(unittest.TestCase):
                 self.assertEqual(other.name, "Owl-figurine-2")
 
     def test_lora_names_stay_local(self):
+        """Protects safe_lora_name stripping directories and spaces, and
+        rejecting non-safetensors plus resolve_lora path escape.
+        """
         from lora import resolve_lora, safe_lora_name
         self.assertEqual(safe_lora_name("../Genre Style.safetensors"), "Genre_Style.safetensors")
         try:

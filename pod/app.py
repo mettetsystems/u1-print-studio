@@ -1,4 +1,22 @@
-"""Portable local UI for the disconnected U1 design skill."""
+"""Portable local UI for the disconnected U1 design skill.
+
+Starlette app served by uvicorn on U1_POD_HOST:U1_POD_PORT (default
+127.0.0.1:47832). The browser loads index.html, markup.js and joints.js
+from this process. JSON routes talk to:
+
+  memory.py / artifacts.py  project list, review state, conversation
+  graph.run_job             CAD and pipeline chat turns
+  agent.py                  MCP inventory and skill text
+  files.py / markup.py      uploads, downloads, viewer markup
+  joint_plan.py             articulation drafts and builds
+  pipeline :47833           Flux, reconstruction, PartCrafter
+  image :47834              Flux status and LoRA list
+  GPU coordinator :47835    which tenant currently owns the GPU
+
+TURN_LOCKS serializes work per project so two requests cannot redraft
+or chat at once. Pipeline form actions (simple redraft, reconstruct,
+parts) wait on the pipeline job; the raw /api/pipeline proxies do not.
+"""
 import asyncio
 import json
 import os
@@ -17,17 +35,27 @@ from discover import discover, save
 from files import UPLOAD_LIMIT, list_downloads, list_inputs, safe_download, safe_upload_name
 from markup import apply_preview, delete_item, get_job, job_summary, list_models, save_item
 
+# ---------------------------------------------------------------------------
+# Process config, per-project turn locks, pipeline HTTP client
+# ---------------------------------------------------------------------------
+
 ROOT = Path(os.environ.get("U1_ROOT", Path(__file__).resolve().parents[1])).resolve()
 HOST = os.environ.get("U1_POD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("U1_POD_PORT", "47832"))
 PIPELINE = os.environ.get("U1_PIPELINE_URL", "http://127.0.0.1:47833")
 IMAGE = os.environ.get("U1_IMAGE_URL", "http://127.0.0.1:47834")
 HERE = Path(__file__).resolve().parent
+# job_id -> asyncio.Lock. Created lazily; never removed for the process lifetime.
 TURN_LOCKS = {}
 TURN_BUSY = "This project is already working on a request. Wait for the current reply to finish."
 
 
 def turn_lock(job_id):
+    """Return the asyncio.Lock for this project, creating it on first use.
+
+    Callers check lock.locked() before awaiting the lock so a second request
+    can return 409 instead of queueing behind a long Flux or CAD turn.
+    """
     lock = TURN_LOCKS.get(job_id)
     if lock is None:
         lock = asyncio.Lock()
@@ -36,6 +64,13 @@ def turn_lock(job_id):
 
 
 def pipeline_request(path, payload=None, timeout=8):
+    """GET or POST the GPU pipeline and return (body, status).
+
+    payload None means GET. JSON responses are parsed; other content types
+    return raw bytes (used for draft PNGs). HTTP errors raise RuntimeError
+    with the service error text. Connection failures raise RuntimeError
+    telling the operator to run make pipeline.
+    """
     from urllib.error import URLError
     from urllib.request import Request, urlopen
     data = None if payload is None else json.dumps(payload).encode()
@@ -59,17 +94,34 @@ def pipeline_request(path, payload=None, timeout=8):
         raise RuntimeError("Start the local GPU pipeline with make pipeline") from exc
 
 
+# ---------------------------------------------------------------------------
+# Static UI assets
+# ---------------------------------------------------------------------------
+
 async def home(_request):
+    """GET / — serve pod/index.html with no-store and DENY framing."""
     html = (HERE / "index.html").read_text(encoding="utf-8")
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
 
 async def markup_script(_request):
+    """GET /markup.js — serve the viewer markup script, uncached."""
     text = (HERE / "markup.js").read_text(encoding="utf-8")
     return Response(text, media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------------------
+# Status, progress and dependent-service probes
+# ---------------------------------------------------------------------------
+
 async def status(_request):
+    """GET /api/status — dashboard snapshot for the studio header.
+
+    Side effects: discover() plus save() of the endpoint report, and a live
+    MCP inventory (starts each MCP server). Response JSON keys: offline,
+    sandbox, root, skill, model (discover report), mcp (name/ok/tools/error),
+    pipeline, image, gpu, prompts, inputs.
+    """
     report = discover()
     save(report)
     inventory = await list_mcp_tools()
@@ -90,6 +142,7 @@ async def status(_request):
 
 
 def sandbox_status():
+    """Read pod/sandbox.json, or a default unset sandbox dict if missing."""
     path = ROOT / "pod" / "sandbox.json"
     if path.is_file():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -97,6 +150,7 @@ def sandbox_status():
 
 
 def image_status():
+    """GET the image endpoint /status, or {service: False, error} if it is down."""
     from urllib.request import urlopen
     try:
         with urlopen(IMAGE + "/status", timeout=2) as response:
@@ -106,6 +160,14 @@ def image_status():
 
 
 def work_progress(job_id=""):
+    """Build the progress-bar payload from image, GPU, pipeline and turn lock.
+
+    If job_id is set, looks up artifacts.pipeline_id and polls that pipeline
+    job. Image busy can force stage "drafting" when the pipeline is not
+    already in a GPU stage. Percent floors: queued 5, drafting 12,
+    running/reconstructing 70, crafting 85. indeterminate is True while
+    busy and percent < 12. Idle resets percent to 0 and message to Idle.
+    """
     image = image_status()
     gpu = gpu_status()
     pipeline = {}
@@ -175,11 +237,13 @@ def work_progress(job_id=""):
 
 
 async def progress(request: Request):
+    """GET /api/progress?job_id= — JSON from work_progress for the 1s UI poll."""
     job_id = str(request.query_params.get("job_id") or "").strip()
     return JSONResponse(work_progress(job_id))
 
 
 def gpu_status():
+    """GET the GPU coordinator /status (U1_GPU_URL or :47835), or a down stub."""
     from urllib.request import urlopen
     url = os.environ.get("U1_GPU_URL", "http://127.0.0.1:47835")
     try:
@@ -190,6 +254,7 @@ def gpu_status():
 
 
 def prompt_catalog():
+    """Load prompts.catalog() from the repo root for status and /api/prompts."""
     import sys
     sys.path.insert(0, str(ROOT))
     from prompts import catalog
@@ -197,6 +262,7 @@ def prompt_catalog():
 
 
 def pipeline_status():
+    """GET pipeline /status and mark service True, or return a down stub."""
     try:
         data, _ = pipeline_request("/status")
         data["service"] = True
@@ -206,18 +272,32 @@ def pipeline_status():
 
 
 async def inventory(_request):
+    """GET /api/mcp — full MCP inventory from agent.list_mcp_tools()."""
     return JSONResponse(await list_mcp_tools())
 
 
 async def skill(_request):
+    """GET /api/skill — {"name": "u1-design-local", "text": skill markdown}."""
     return JSONResponse({"name": "u1-design-local", "text": skill_text()})
 
 
 async def prompts(_request):
+    """GET /api/prompts — the chat/image system prompt catalog."""
     return JSONResponse(prompt_catalog())
 
 
+# ---------------------------------------------------------------------------
+# Project list payload and CRUD
+# ---------------------------------------------------------------------------
+
 def project_payload(job):
+    """Merge a memory jobs row with artifacts state for the UI project card.
+
+    Adds pipeline choice, parts, review, draft images, LoRA, recon backend,
+    draft count, mesh detail, mesh approval, output_dir, design_request
+    allowed flag, and the conversation log. Defaults: recon triposr,
+    draft_count 3, mesh_detail 384, lora_scale 1.0.
+    """
     from artifacts import load_state, project_parts
     state = load_state(job["id"])
     item = dict(job)
@@ -245,11 +325,19 @@ def project_payload(job):
 
 
 async def projects_index(_request):
+    """GET /api/projects — {"projects": [project_payload, ...]} newest first."""
     from memory import open_store
     return JSONResponse({"projects": [project_payload(job) for job in open_store().list_jobs()]})
 
 
 async def projects_create(request: Request):
+    """POST /api/projects — create a project.
+
+    Body: {"title"|"name": str, optional "pipeline": "code-3d"|"text-image-3d"}.
+    Empty title -> 422. Writes a requirement fact with the title, ensures
+    the outputs folder, and sets pipeline when it is one of the two paths.
+    Returns project_payload with HTTP 201.
+    """
     from memory import open_store
     payload = await request.json()
     title = str(payload.get("title") or payload.get("name") or "").strip()
@@ -267,6 +355,12 @@ async def projects_create(request: Request):
 
 
 async def projects_mesh_detail(request: Request):
+    """POST /api/projects/{id}/mesh-detail — set reconstruction resolution.
+
+    Body: {"mesh_detail"|"resolution": int}. Unknown project 404. Invalid
+    values are clamped by artifacts.set_mesh_detail (128/256/384/512);
+    ValueError becomes 422. Returns project_payload.
+    """
     from memory import open_store
     from artifacts import set_mesh_detail
     payload = await request.json()
@@ -282,6 +376,11 @@ async def projects_mesh_detail(request: Request):
 
 
 async def projects_draft_count(request: Request):
+    """POST /api/projects/{id}/draft-count — set Flux draft count (1-6).
+
+    Body: {"draft_count"|"count": int}. 404/422 as with mesh-detail.
+    Returns project_payload.
+    """
     from memory import open_store
     from artifacts import set_draft_count
     payload = await request.json()
@@ -297,6 +396,10 @@ async def projects_draft_count(request: Request):
 
 
 async def projects_recon(request: Request):
+    """POST /api/projects/{id}/recon — set triposr or trellis.
+
+    Body: {"recon_backend"|"backend": str}. Returns project_payload.
+    """
     from memory import open_store
     from artifacts import set_recon
     payload = await request.json()
@@ -312,6 +415,10 @@ async def projects_recon(request: Request):
 
 
 async def projects_pipeline(request: Request):
+    """POST /api/projects/{id}/pipeline — switch Agentic CAD vs image pipeline.
+
+    Body: {"pipeline"|"path": "code-3d"|"text-image-3d"}. Returns project_payload.
+    """
     from memory import open_store
     from artifacts import set_pipeline
     payload = await request.json()
@@ -326,7 +433,12 @@ async def projects_pipeline(request: Request):
     return JSONResponse(project_payload(store.get_job(job_id)))
 
 
+# ---------------------------------------------------------------------------
+# LoRA list, upload and per-project selection
+# ---------------------------------------------------------------------------
+
 async def loras_index(_request):
+    """GET /api/loras — {"loras": [...]} from the image service, else lora.list_loras()."""
     import sys
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -337,6 +449,12 @@ async def loras_index(_request):
 
 
 async def loras_upload(request: Request):
+    """POST /api/loras — multipart upload of a .safetensors LoRA.
+
+    Form field "file". Writes inputs/loras/<safe name> in 1 MiB chunks,
+    capped at lora.LORA_LIMIT (512 MB). Empty or oversized files are
+    deleted and return 422. Success: 201 {"name", "path", "bytes"}.
+    """
     import sys
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -373,6 +491,11 @@ async def loras_upload(request: Request):
 
 
 async def projects_lora(request: Request):
+    """POST /api/projects/{id}/lora — store LoRA name, scale and trigger.
+
+    Body: {"lora"|"name", "lora_scale"|"scale", "lora_trigger"|"trigger"}.
+    Returns project_payload.
+    """
     from memory import open_store
     from artifacts import set_lora
     payload = await request.json()
@@ -393,6 +516,10 @@ async def projects_lora(request: Request):
 
 
 async def projects_select_draft(request: Request):
+    """POST /api/projects/{id}/draft — pick one Flux image.
+
+    Body: {"image": path}. Empty image clears draft_chosen. Returns project_payload.
+    """
     from memory import open_store
     from artifacts import select_draft
     payload = await request.json()
@@ -407,6 +534,13 @@ async def projects_select_draft(request: Request):
 
 
 async def projects_handoff(request: Request):
+    """POST /api/projects/{id}/handoff — move PartCrafter parts into Agentic CAD.
+
+    Requires existing project_parts (else 422). Sets pipeline to code-3d,
+    takes the turn lock (409 if busy), then drafts joints from the parts
+    or creates a fresh draft. Response: reply, parts, plan, stage
+    await_review, route code-3d. Joint failures return 503.
+    """
     from memory import open_store
     from artifacts import project_parts, set_pipeline
     job_id = request.path_params["id"]
@@ -433,6 +567,10 @@ async def projects_handoff(request: Request):
 
 
 async def projects_rename(request: Request):
+    """POST /api/projects/{id} — rename. Body: {"title"|"name"}. Returns the jobs row.
+
+    Unknown project or empty name -> 422 from memory.rename_job.
+    """
     from memory import open_store
     payload = await request.json()
     try:
@@ -442,7 +580,22 @@ async def projects_rename(request: Request):
     return JSONResponse(job)
 
 
+# ---------------------------------------------------------------------------
+# Chat turn: CAD design request or pipeline-channel graph run
+# ---------------------------------------------------------------------------
+
 async def complete(request: Request):
+    """POST /api/chat — one design or pipeline chat turn.
+
+    Body: {"job_id", "prompt" and/or "messages", optional "channel"
+    ("cad"|"pipeline"), optional "image" when channel is pipeline}.
+    Requires an existing project. 409 if the turn lock is held.
+    Pipeline channel selects the draft image and forces text-image-3d.
+    CAD channel requires design_request_allowed. Appends user and agent
+    lines to the conversation. Prefixes the reply with Stage/Route when
+    the graph returned them. Graph exceptions become 503. Response is the
+    run_job dict plus conversation.
+    """
     from memory import open_store
     payload = await request.json()
     messages = payload.get("messages") or []
@@ -497,6 +650,12 @@ async def complete(request: Request):
 
 
 async def wait_for_pipeline_job(key, wanted, timeout=1200):
+    """Poll pipeline GET /jobs/{key} every second until state is wanted or failed.
+
+    Default timeout 1200s. Returns the report dict. Raises RuntimeError
+    "Flux redraft timed out" even when the caller was reconstructing or
+    crafting, because the message is shared.
+    """
     deadline = asyncio.get_running_loop().time() + timeout
     report = {}
     while asyncio.get_running_loop().time() < deadline:
@@ -509,7 +668,20 @@ async def wait_for_pipeline_job(key, wanted, timeout=1200):
     raise RuntimeError("Flux redraft timed out")
 
 
+# ---------------------------------------------------------------------------
+# Image-pipeline form actions that wait for Flux / recon / PartCrafter
+# ---------------------------------------------------------------------------
+
 async def projects_simple_redraft(request: Request):
+    """POST /api/projects/{id}/simple-redraft — Flux-only revision, Qwen stays asleep.
+
+    Body: {"feedback"|"prompt", optional "image"}. Requires review in
+    awaiting_approval, awaiting_mesh or done, and an existing pipeline_id.
+    Keeps Flux loaded (hold True). If a draft is chosen, sends that image
+    at strength 0.62. Waits for awaiting_approval, then record_draft.
+    On failure restores review to awaiting_approval and returns 503.
+    Success returns project_payload plus stage, route, reply, pipeline.
+    """
     from memory import open_store
     from artifacts import append_conversation, append_feedback, load_state, record_draft, select_draft
     job_id = request.path_params["id"]
@@ -587,6 +759,11 @@ async def projects_simple_redraft(request: Request):
 
 
 def pipeline_form(payload, state):
+    """Build the reconstruct/parts POST body from the UI form and project state.
+
+    Defaults: longest_mm 100, resolution from mesh_detail or 384, num_parts 9,
+    recon_backend triposr. job_id and project_name come from the merged state.
+    """
     return {
         "longest_mm": float(payload.get("longest_mm") or 100),
         "resolution": int(payload.get("resolution") or state.get("mesh_detail") or 384),
@@ -598,6 +775,13 @@ def pipeline_form(payload, state):
 
 
 async def projects_reconstruct(request: Request):
+    """POST /api/projects/{id}/reconstruct — approve the draft and build a mesh.
+
+    Body may include image, resolution, longest_mm, recon_backend.
+    Review must be awaiting_approval, approved, awaiting_mesh or done.
+    Requires a chosen draft_image. Calls pipeline /approve, waits for
+    awaiting_mesh, then record_mesh. Failure restores awaiting_approval.
+    """
     from memory import open_store
     from artifacts import append_conversation, load_state, record_approval, record_mesh, select_draft
     job_id = request.path_params["id"]
@@ -656,6 +840,13 @@ async def projects_reconstruct(request: Request):
 
 
 async def projects_parts(request: Request):
+    """POST /api/projects/{id}/parts — approve the mesh and run PartCrafter.
+
+    Requires review awaiting_mesh or done and a mesh_file. Collects STL
+    paths from every pipeline stage, record_parts, sets review done, then
+    first_joint_draft. Failure restores awaiting_mesh and mesh_approved
+    False. Success reply is the handoff sentence from the README.
+    """
     from memory import open_store
     from artifacts import append_conversation, load_state, record_mesh_approval, record_parts
     job_id = request.path_params["id"]
@@ -718,7 +909,16 @@ async def projects_parts(request: Request):
         return JSONResponse(result)
 
 
+# ---------------------------------------------------------------------------
+# Thin proxies to the GPU pipeline service
+# ---------------------------------------------------------------------------
+
 async def start_pipeline(request: Request):
+    """POST /api/pipeline — proxy POST /jobs with the raw JSON body.
+
+    Returns the pipeline JSON and status code, or 503 on connection error.
+    Does not take the project turn lock.
+    """
     payload = await request.json()
     try:
         data, code = pipeline_request("/jobs", payload, timeout=15)
@@ -728,6 +928,7 @@ async def start_pipeline(request: Request):
 
 
 async def pipeline_action(request: Request):
+    """POST /api/pipeline/{id}/{action} — proxy POST /jobs/{id}/{action}."""
     key = request.path_params["id"]
     action = request.path_params["action"]
     payload = await request.json()
@@ -739,6 +940,7 @@ async def pipeline_action(request: Request):
 
 
 async def pipeline_job(request: Request):
+    """GET /api/pipeline/{id} — proxy GET /jobs/{id}."""
     key = request.path_params["id"]
     try:
         data, code = pipeline_request(f"/jobs/{key}", timeout=15)
@@ -747,7 +949,15 @@ async def pipeline_job(request: Request):
     return JSONResponse(data, code)
 
 
+# ---------------------------------------------------------------------------
+# Outputs, downloads and STL upload/inspect
+# ---------------------------------------------------------------------------
+
 async def outputs_index(request: Request):
+    """GET /api/outputs?job_id= — files, zip URL and output_dir for one project.
+
+    Missing job_id yields empty files and zip. Unknown job_id -> 404.
+    """
     from memory import open_store
     job_id = str(request.query_params.get("job_id") or "").strip()
     if job_id and not open_store().get_job(job_id):
@@ -760,6 +970,10 @@ async def outputs_index(request: Request):
 
 
 async def download_file(request: Request):
+    """GET /download/{path} — FileResponse for a safe inputs/outputs path.
+
+    Invalid path 400, missing file 404. Cache-Control no-store.
+    """
     try:
         target = safe_download(request.path_params["path"])
     except ValueError as exc:
@@ -770,6 +984,11 @@ async def download_file(request: Request):
 
 
 async def download_zip(request: Request):
+    """GET /download.zip?job_id= — zip of list_downloads for that project.
+
+    Requires a selected existing project. Archive names use the stored
+    relative paths. Filename is <project_slug or job_id>-outputs.zip.
+    """
     import io
     import zipfile
     job_id = str(request.query_params.get("job_id") or "").strip()
@@ -791,6 +1010,13 @@ async def download_zip(request: Request):
 
 
 async def upload_stl(request: Request):
+    """POST /api/upload — multipart STL into inputs/.
+
+    Form field "file". Empty, non-STL or over UPLOAD_LIMIT -> 422.
+    Name collisions get a 3-byte hex suffix. Then inspect_stl.inspect_file
+    is attempted; inspect errors are returned in the inspect object rather
+    than failing the upload. Response: path, bytes, inspect.
+    """
     form = await request.form()
     upload = form.get("file")
     if not isinstance(upload, UploadFile):
@@ -823,6 +1049,10 @@ async def upload_stl(request: Request):
 
 
 async def inspect_uploaded(request: Request):
+    """GET /api/inspect?path= — inspect_stl report for an existing STL.
+
+    Path must pass safe_download and end in .stl. Report includes path.
+    """
     rel = request.query_params.get("path") or ""
     try:
         target = safe_download(rel)
@@ -840,16 +1070,26 @@ async def inspect_uploaded(request: Request):
     return JSONResponse(report)
 
 
+# ---------------------------------------------------------------------------
+# Viewer models and markup
+# ---------------------------------------------------------------------------
+
 async def models_index(_request):
+    """GET /api/models — {"files": list_models()} of real STL files."""
     return JSONResponse({"files": list_models()})
 
 
 async def markup_index(request: Request):
+    """GET /api/markup?job_id= — markup job dict, or {"items": []} if no job_id."""
     job_id = request.query_params.get("job_id") or ""
     return JSONResponse(get_job(job_id) if job_id else {"items": []})
 
 
 async def markup_save(request: Request):
+    """POST /api/markup — save one viewer item. Body: {job_id, item} or the item fields.
+
+    Validation errors -> 422. Returns the updated markup job.
+    """
     payload = await request.json()
     try:
         job = save_item(str(payload.get("job_id") or ""), payload.get("item") or payload)
@@ -859,6 +1099,7 @@ async def markup_save(request: Request):
 
 
 async def markup_delete(request: Request):
+    """POST /api/markup/delete — body {job_id, id}. Returns the updated job."""
     payload = await request.json()
     try:
         job = delete_item(str(payload.get("job_id") or ""), str(payload.get("id") or ""))
@@ -868,6 +1109,10 @@ async def markup_delete(request: Request):
 
 
 async def markup_preview(request: Request):
+    """POST /api/markup/preview — body {job_id, id}. Writes a transformed STL.
+
+    Any exception becomes 422 with a truncated error string.
+    """
     payload = await request.json()
     try:
         report = apply_preview(str(payload.get("job_id") or ""), str(payload.get("id") or ""))
@@ -877,6 +1122,7 @@ async def markup_preview(request: Request):
 
 
 async def pipeline_image(request: Request):
+    """GET /api/pipeline/{id}/image — proxy the draft PNG or JSON error."""
     key = request.path_params["id"]
     try:
         data, code = pipeline_request(f"/jobs/{key}/image", timeout=15)
@@ -887,17 +1133,28 @@ async def pipeline_image(request: Request):
     return JSONResponse(data, code)
 
 
+# ---------------------------------------------------------------------------
+# Joint catalog and per-project articulation actions
+# ---------------------------------------------------------------------------
+
 async def joints_script(_request):
+    """GET /joints.js — serve the joints workspace script, uncached."""
     text = (HERE / "joints.js").read_text(encoding="utf-8")
     return Response(text, media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
 async def joints_catalog(_request):
+    """GET /api/joints — joint_plan.catalog() for the Joint catalog UI."""
     import joint_plan
     return JSONResponse(joint_plan.catalog())
 
 
 async def joint_icon(request: Request):
+    """GET /joints/{kind}.svg — SVG icon for one catalog joint id.
+
+    Unknown kind -> 404. Cached for one hour. Importing joint_plan adds
+    the repo root to sys.path so joint_icons can be imported.
+    """
     import joint_plan  # noqa: F401  (adds the project root to sys.path)
     from joint_icons import ICONS, icon_svg
     kind = request.path_params["kind"]
@@ -907,6 +1164,10 @@ async def joint_icon(request: Request):
 
 
 async def project_joints(request: Request):
+    """GET /api/projects/{id}/joints — current plan, part count, pending flag.
+
+    pending is joint_plan.needs_parts_draft. Unknown project -> 404.
+    """
     from memory import open_store
     import joint_plan
     job_id = request.path_params["id"]
@@ -917,6 +1178,19 @@ async def project_joints(request: Request):
 
 
 async def project_joints_action(request: Request):
+    """POST /api/projects/{id}/joints/{action} — mutate the articulation draft.
+
+    Requires design_request_allowed and the turn lock. Actions:
+      draft  create_draft from description/family/source/model
+      guide  joint_plan.guide with agent.complete_json
+      edit   row-control edits
+      pin    add one pin
+      auto   draft_for_parts or existing plan
+      pins   apply_pins in one pass; notes returned separately
+      build  write joint STLs
+      sample write a fit coupon
+    ValueError/TypeError -> 422, other errors -> 503, unknown action -> 404.
+    """
     from memory import open_store
     from artifacts import append_conversation, design_request_allowed
     import joint_plan
@@ -978,6 +1252,10 @@ async def project_joints_action(request: Request):
             return JSONResponse({"error": str(exc)[:600]}, 503)
     return JSONResponse({"error": "Unknown joint action"}, 404)
 
+
+# ---------------------------------------------------------------------------
+# Route table and process entry
+# ---------------------------------------------------------------------------
 
 app = Starlette(routes=[
     Route("/joints.js", joints_script),

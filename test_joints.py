@@ -1,3 +1,17 @@
+# ---------------------------------------------------------------------------
+# Role
+# ---------------------------------------------------------------------------
+# make test-cad joint tests. Covers orientation language, catalog icons and
+# geometry, draft families, written guidance, project draft flow, pins,
+# fitting every catalog joint between two cubes, and mirrored PartCrafter
+# pairs.
+#
+# How it connects
+# ---------------
+# joint_catalog, joint_build, joint_icons, joint_assembly. pod/ is on
+# sys.path for joint_plan, artifacts, memory. Temporary U1_ROOT / memory /
+# artifact dirs isolate each project-flow test. Units: millimetres.
+# ---------------------------------------------------------------------------
 import os
 import sys
 import tempfile
@@ -16,6 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "pod"))
 
 class Orientation(unittest.TestCase):
     def test_directions(self):
+        """Protects north +Y, east +X, 90 = +Z, 180 = -Z, rejection of 45,
+        locate() on a 10 mm cube, and grid_offset that centres the cube on
+        the 270 mm bed (135 - 5 = 130) with Z sitting on 0.
+        """
         self.assertEqual(jc.direction_vector("northern"), (0, 1, 0))
         self.assertEqual(jc.direction_vector("Eastern"), (1, 0, 0))
         self.assertEqual(jc.direction_vector("", 90), (0, 0, 1))
@@ -29,6 +47,10 @@ class Orientation(unittest.TestCase):
 
 class Catalog(unittest.TestCase):
     def test_every_joint_has_icon_and_geometry(self):
+        """Protects a 1:1 icon map, SVG output, name resolution, non-empty
+        solids at size 12 mm, single-component mates, and male/mate overlap
+        volume under 0.5 mm^3.
+        """
         self.assertEqual(set(ICONS), set(jc.JOINT_BY_ID))
         for joint in jc.JOINTS:
             self.assertIn("<svg", icon_svg(joint["id"]))
@@ -44,6 +66,10 @@ class Catalog(unittest.TestCase):
                     self.assertLess((built["male"] ^ mate).volume(), 0.5, joint["id"])
 
     def test_add_joint_lands_on_named_end(self):
+        """Protects add_to_file placing a 10 mm ball on north, west, +Z, -Z
+        of a 30 x 40 x 20 box so the mesh grows more than 3 mm past the
+        original half-extent on that axis.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "box.stl"
             trimesh.creation.box(extents=[30, 40, 20]).export(str(src))
@@ -57,6 +83,9 @@ class Catalog(unittest.TestCase):
 
 class Drafting(unittest.TestCase):
     def test_families(self):
+        """Protects classify/body_plan mapping of sample phrases, and that
+        every drafted joint names objects that exist in the plan.
+        """
         cases = {"armored knight": "biped", "robotic arm": "arm", "a wolf": "quadruped", "an eagle": "bird",
                  "snake": "serpent", "tank": "vehicle", "t-rex": "theropod", "cat girl warrior": "biped"}
         for text, plan in cases.items():
@@ -68,6 +97,10 @@ class Drafting(unittest.TestCase):
                 self.assertIn(e["child"], names)
 
     def test_guidance(self):
+        """Protects apply_guidance: two clauses add a north swivel and an
+        east horn on the head; knees become ratchet; west ankle is removed;
+        a magnet at 180 degrees is stored; unrelated text is returned missed.
+        """
         plan = jc.draft_plan("knight")
         changes, missed = jc.apply_guidance(plan, "The north end of the head needs a swivel joint, while the eastern side needs a horn added.")
         self.assertEqual(missed, [])
@@ -83,6 +116,11 @@ class Drafting(unittest.TestCase):
         self.assertEqual(jc.apply_guidance(plan, "make it cooler")[1], ["make it cooler"])
 
     def test_project_flow(self):
+        """Protects ensure_draft skipping non-articulation text, creating an
+        animorphic dragon preview, ignoring a second request, applying a
+        fake model edit, building the head near bed centre 135 mm, then
+        switching to a 3-part draft with 2 joints after record_parts.
+        """
         import joint_plan
         from artifacts import record_parts
         from memory import MemoryStore
@@ -118,6 +156,10 @@ class Drafting(unittest.TestCase):
                 self.assertIn("Joint draft", joint_plan.context(job))
 
     def test_pins(self):
+        """Protects add_pin requiring a parseable joint note, recording a
+        10 mm east ball, growing the built mesh on +X, updating the same
+        pin id to a hinge at 90, and apply_edit to west clearing vertical.
+        """
         import joint_plan
         from memory import MemoryStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,6 +190,10 @@ class Drafting(unittest.TestCase):
 
 def figure(folder):
     """A blocky figure whose limbs come in mirrored pairs, as PartCrafter often makes them."""
+    # Inputs: folder Path. Outputs: list of STL basenames.
+    # Side effects: writes seven STLs. Pair meshes concatenate two boxes
+    # mirrored across X so attach_parts can keep one joint for both sides.
+    # Units: millimetres. Heights place torso, head, pelvis, legs, arms.
     def block(size, at):
         m = trimesh.creation.box(extents=size)
         m.apply_translation(at)
@@ -165,6 +211,10 @@ def figure(folder):
 
 class Assembly(unittest.TestCase):
     def test_every_joint_fits_between_two_parts(self):
+        """Protects fit_joint for every catalog id on two 30 mm cubes
+        stacked on Z. Each returned half must keep volume above 10000 mm^3
+        so the pocket did not destroy the parent or child.
+        """
         import joint_assembly as ja
         lower = jb.M.cube((30, 30, 30), True).translate((0, 0, -15))
         upper = jb.M.cube((30, 30, 30), True).translate((0, 0, 15))
@@ -174,6 +224,10 @@ class Assembly(unittest.TestCase):
             self.assertGreater(b.volume(), 10000, kind)
 
     def test_first_draft_keeps_pairs_and_applies_pins_together(self):
+        """Protects draft_for_parts on the 7-part figure: 7 objects, 4
+        mirrored joints, apply_pins all-or-nothing, note pins, split of a
+        pair to 8 objects, two pin_mm entries, assembly STL plus 8 parts.
+        """
         import joint_plan
         from artifacts import record_parts
         from memory import MemoryStore

@@ -1,5 +1,12 @@
+// ---------------------------------------------------------------------------
+// Role: Node checks for viewer.js, run by make test-ui. No WebGL.
+// Protects STL decode, camera/hitTest, and kitView posing used by the
+// Roxy panel. Coordinates after readSTL are normalized; size/center stay
+// in original units (assumed millimetres).
+// ---------------------------------------------------------------------------
 const readSTL=require('./viewer.js')
 const assert=require('node:assert/strict')
+// Same triangle as ASCII and as a 134-byte binary STL (84 + 50).
 const ascii=new TextEncoder().encode('solid shape\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid shape').buffer
 const binary=new ArrayBuffer(134)
 new DataView(binary).setUint32(80,1,true)
@@ -11,6 +18,9 @@ new DataView(binary).setFloat32(96,NaN,true)
 assert.throws(()=>readSTL(binary))
 
 const {camera,hitTest}=readSTL
+// Two triangles at z=-1 and z=1. Top view (pitch pi/2) hits the nearer
+// z=1 face at the origin. Front view misses because both faces are edge-on
+// in XY. A far pointer misses. A projected interior point round-trips.
 const faces=[-1,1].flatMap(z=>[-1,-1,z, 1,-1,z, 0,1,z])
 assert.deepEqual(hitTest(faces,camera(0,Math.PI/2),0,0).map(x=>Math.round(x)+0),[0,0,1])
 assert.equal(hitTest(faces,camera(0,0),0,0),null)
@@ -24,11 +34,14 @@ const two=readSTL(new TextEncoder().encode('solid shape\n'+
   'vertex 0 0 0\nvertex 4 0 0\nvertex 0 5 0\nendsolid shape').buffer)
 const kit={groups:[[1,[1,0,0],'bike_frame'],[1,[0,1,0],'bunny_head']],
   poses:[{bunny_head:[[0,-1,0,5],[1,0,0,2],[0,0,1,0]]}]}
+// Bike keeps only non-bunny groups. Standing keeps bunny_head and applies
+// the pose matrix (rotate 90 deg about Z, translate +5 X +2 Y).
 assert.deepEqual(readSTL.kitView(two,kit,'bike').groups,[kit.groups[0]])
 const standing=readSTL.kitView(two,kit,'standing',0)
 assert.deepEqual(standing.groups,[kit.groups[1]])
 assert.ok(standing.mesh.size.every((v,i)=>Math.abs(v-[5,4,0][i])<.00001))
 assert.ok(standing.mesh.center.every((v,i)=>Math.abs(v-[2.5,4,0][i])<.00001))
+// Assembled view with ear/pose matrices keeps both groups.
 const tilted=readSTL.kitView(two,kit,'roxy',0,kit.poses[0])
 assert.equal(tilted.groups.length,2)
 assert.ok(tilted.mesh.size.every((v,i)=>Math.abs(v-[5,6,0][i])<.00001))
@@ -40,6 +53,7 @@ assert.ok(Math.abs(exploded.mesh.center[1]-21.5)<1e-5)
 const flex={groups:[[1,[1,0,0],'bunny_L_hip'],[1,[1,0,0],'bunny_R_hip']],
   bend:[{}, {bunny_L_hip:[[1,0,0,10],[0,1,0,0],[0,0,1,0]],
              bunny_R_hip:[[1,0,0,20],[0,1,0,0],[0,0,1,0]]}]}
+// Independent L/R bend angles change the combined X extent.
 for(const [angles,width] of [[{L:0,R:0},4],[{L:1,R:0},12],[{L:0,R:1},24],[{L:1,R:1},14]]){
   const pose=readSTL.kitView(two,flex,'bend',0,{},angles)
   assert.ok(Math.abs(pose.mesh.size[0]-width)<.00001)

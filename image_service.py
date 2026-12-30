@@ -1,4 +1,28 @@
-"""Loopback image endpoint. Prefer vLLM-Omni; fall back to a local FLUX loader."""
+"""Loopback image endpoint. Prefer vLLM-Omni; fall back to a local FLUX loader.
+
+Role
+----
+This process owns Flux.1-schnell for the studio. It loads the model,
+samples txt2img or img2img, optionally applies a LoRA, then sleeps or
+unloads so Qwen or PartCrafter can use the GPU. Host RAM is checked
+before load and after generate; weights that leave bf16 or a process
+that grows past the RSS cap are unloaded.
+
+How it is started
+-----------------
+`make image` runs `python3 image_service.py`. The pod starts the same
+script. Listen address is 127.0.0.1 and U1_IMAGE_PORT (default 47834).
+vLLM-Omni, when used, is a child on U1_VLLM_IMAGE_PORT (default 8099).
+
+How it connects
+---------------
+mini_pipeline.generate_image() POSTs /generate. gpu_coord.py GETs
+/status and POSTs /offload or /unload when handing the GPU back to
+Qwen. lora.py resolves adapters. prompts.py builds the Flux text.
+u1_dev.image_size() sets Diffusers width and height. gpu_coord.claim
+("flux") / release() serialize the primary GPU. LoRA or img2img always
+use the Diffusers backend.
+"""
 import base64
 import gc
 import json
@@ -23,6 +47,7 @@ PORT = int(os.environ.get("U1_IMAGE_PORT", "47834"))
 VLLM_PORT = int(os.environ.get("U1_VLLM_IMAGE_PORT", "8099"))
 ROOT = Path(__file__).resolve().parent
 MODEL = os.environ.get("U1_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
+# One generate/load/unload at a time. A second POST gets 409.
 LOCK = threading.Lock()
 STATE = {
     "loaded": False,
@@ -49,13 +74,28 @@ PROGRESS = {
 PIPE = None
 IMG_PIPE = None
 VLLM_PROC = None
+# Host RAM floors in megabytes. Load needs a large free pool because
+# Flux weights are staged through system memory; generate needs less
+# once the model is resident; hold keeps Flux only if this much remains.
 LOAD_HOST_MB = int(os.environ.get("U1_FLUX_LOAD_HOST_MB", "28000"))
 GEN_HOST_MB = int(os.environ.get("U1_FLUX_GEN_HOST_MB", "4096"))
 HOLD_HOST_MB = int(os.environ.get("U1_FLUX_HOLD_HOST_MB", "6144"))
 RSS_LIMIT_MB = int(os.environ.get("U1_FLUX_RSS_MB", "42000"))
 
 
+# ---------------------------------------------------------------------------
+# Progress reporting
+# ---------------------------------------------------------------------------
+
 def set_progress(phase, step=0, steps=0, message=""):
+    """Update the module PROGRESS dict the studio polls.
+
+    Inputs: phase name; current step; total steps; optional message.
+    Outputs: none.
+    Side effects: mutates PROGRESS and STATE["steps"]. Percent is capped
+    at 99 until idle so the bar does not claim 100 before unload.
+    Units: elapsed is whole seconds.
+    """
     total = int(steps or 0)
     current = int(step or 0)
     if phase == "idle":
@@ -85,6 +125,13 @@ def set_progress(phase, step=0, steps=0, message=""):
 
 
 def live_progress():
+    """Copy PROGRESS and refresh elapsed/message while a job is busy.
+
+    Inputs: none.
+    Outputs: progress dict. When busy, message becomes
+    "Flux draft i/n · step s/t · Ns".
+    Side effects: none on PROGRESS; returns a new dict.
+    """
     progress = dict(PROGRESS)
     started = float(progress.get("started") or 0)
     if STATE.get("busy") and started:
@@ -108,13 +155,29 @@ def live_progress():
 
 
 def on_flux_step(pipe, step, timestep, callback_kwargs):
+    """Diffusers callback_on_step_end: record 1-based step progress.
+
+    Inputs: pipe, step (0-based), timestep, callback_kwargs (Diffusers).
+    Outputs: callback_kwargs unchanged, as Diffusers requires.
+    Side effects: set_progress("generating", ...).
+    """
     total = int(STATE.get("steps") or 0)
     current = int(step) + 1
     set_progress("generating", current, total, f"Flux step {current}/{total or '?'}")
     return callback_kwargs
 
 
+# ---------------------------------------------------------------------------
+# vLLM-Omni backend
+# ---------------------------------------------------------------------------
+
 def vllm_bin():
+    """Path to the vllm executable.
+
+    Inputs: none.
+    Outputs: str path from .vllm/bin/vllm or PATH, or None.
+    Side effects: may search PATH.
+    """
     local = ROOT / ".vllm/bin/vllm"
     if local.is_file():
         return str(local)
@@ -122,10 +185,22 @@ def vllm_bin():
 
 
 def vllm_url(path=""):
+    """URL of the local vLLM image server.
+
+    Inputs: optional path beginning with /.
+    Outputs: http://127.0.0.1:<VLLM_PORT><path>
+    Side effects: none.
+    """
     return f"http://{HOST}:{VLLM_PORT}{path}"
 
 
 def http_json(url, payload=None, timeout=8):
+    """GET or POST JSON. payload None means GET.
+
+    Inputs: url; optional payload dict; timeout seconds.
+    Outputs: parsed JSON object.
+    Side effects: HTTP request. Raises on network or JSON errors.
+    """
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(url, data=data, method="GET" if payload is None else "POST",
                   headers={"Content-Type": "application/json", "Accept": "application/json"})
@@ -135,6 +210,12 @@ def http_json(url, payload=None, timeout=8):
 
 
 def vllm_ready():
+    """True when GET /v1/models on the vLLM image port succeeds.
+
+    Inputs: none.
+    Outputs: bool.
+    Side effects: HTTP GET with 1.5 s timeout.
+    """
     try:
         http_json(vllm_url("/v1/models"), timeout=1.5)
         return True
@@ -143,6 +224,13 @@ def vllm_ready():
 
 
 def choose_backend():
+    """Pick vllm or diffusers.
+
+    Inputs: none; U1_IMAGE_BACKEND can force either name.
+    Outputs: "vllm" or "diffusers". vLLM is used only when the binary
+    exists AND the server already answers /v1/models.
+    Side effects: may probe the vLLM port.
+    """
     forced = os.environ.get("U1_IMAGE_BACKEND", "").strip().lower()
     if forced in {"vllm", "diffusers"}:
         return forced
@@ -150,6 +238,14 @@ def choose_backend():
 
 
 def status():
+    """Public status document for GET /status.
+
+    Inputs: none.
+    Outputs: dict with service, loaded, sleeping, busy, backend, model,
+    lora, loras, last_error, progress, endpoint, vllm.
+    Side effects: choose_backend(); may query vLLM /is_sleeping.
+    loaded is True only when STATE says loaded and the backend is awake.
+    """
     STATE["backend"] = choose_backend()
     sleeping = STATE["sleeping"]
     if STATE["backend"] == "vllm" and vllm_ready():
@@ -176,6 +272,15 @@ def status():
 
 
 def start_vllm():
+    """Launch vLLM-Omni if it is not already answering.
+
+    Inputs: none.
+    Outputs: none. Raises if the binary is missing, the child exits, or
+    120 one-second polls never see /v1/models.
+    Side effects: Popen in a new session; appends outputs/vllm-image.log.
+    Sleep mode and CPU offload are enabled so the coordinator can park
+    Flux without killing the server.
+    """
     global VLLM_PROC
     if vllm_ready():
         return
@@ -209,6 +314,12 @@ def start_vllm():
 
 
 def vllm_sleep():
+    """Ask vLLM to sleep (level 1) and mark STATE unloaded.
+
+    Inputs: none.
+    Outputs: none. Raises if both sleep URLs fail.
+    Side effects: HTTP POST; STATE sleeping/loaded.
+    """
     for path, payload in (
         ("/sleep?level=1", None),
         ("/v1/omni/sleep", {"level": 1, "stage_ids": [0]}),
@@ -224,6 +335,12 @@ def vllm_sleep():
 
 
 def vllm_wake():
+    """Wake a sleeping vLLM image server.
+
+    Inputs: none.
+    Outputs: none. Raises if both wake URLs fail.
+    Side effects: HTTP POST; STATE sleeping/loaded.
+    """
     for path, payload in (
         ("/wake_up", None),
         ("/v1/omni/wakeup", {"stage_ids": [0]}),
@@ -238,7 +355,18 @@ def vllm_wake():
     raise RuntimeError("vLLM wake request failed")
 
 
+# ---------------------------------------------------------------------------
+# Host memory, CUDA reclaim, dtype and RSS guards
+# ---------------------------------------------------------------------------
+
 def host_memory():
+    """Read MemAvailable and SwapFree from /proc/meminfo.
+
+    Inputs: none.
+    Outputs: dict available_mb, swap_free_mb.
+    Side effects: reads /proc/meminfo.
+    Units: megabytes (kB values divided by 1024).
+    """
     info = {}
     for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
         key, raw = line.split(":", 1)
@@ -250,6 +378,13 @@ def host_memory():
 
 
 def ensure_memory(need_load=False):
+    """Refuse a draft when MemAvailable is below the load or generate floor.
+
+    Inputs: need_load True uses LOAD_HOST_MB, else GEN_HOST_MB.
+    Outputs: host_memory() dict.
+    Side effects: none besides reading meminfo. Raises RuntimeError.
+    Units: megabytes.
+    """
     mem = host_memory()
     need = LOAD_HOST_MB if need_load else GEN_HOST_MB
     if mem["available_mb"] < need:
@@ -261,6 +396,13 @@ def ensure_memory(need_load=False):
 
 
 def reclaim_cuda():
+    """Drop Python, CUDA and glibc caches after generate or unload.
+
+    Inputs: none.
+    Outputs: none.
+    Side effects: gc.collect, torch.cuda.empty_cache/ipc_collect,
+    malloc_trim. Failures are swallowed so unload still proceeds.
+    """
     gc.collect()
     try:
         import torch
@@ -278,6 +420,12 @@ def reclaim_cuda():
 
 
 def release_offload(pipe):
+    """Remove Diffusers CPU-offload hooks so modules can be freed.
+
+    Inputs: pipe or None.
+    Outputs: none.
+    Side effects: calls maybe_free_model_hooks / remove_all_hooks.
+    """
     if pipe is None:
         return
     for name in ("maybe_free_model_hooks", "remove_all_hooks"):
@@ -291,6 +439,14 @@ def release_offload(pipe):
 
 
 def arm_offload(pipe):
+    """Enable model CPU offload and VAE tiling if not already hooked.
+
+    Inputs: pipe or None.
+    Outputs: the same pipe.
+    Side effects: enable_model_cpu_offload and vae.enable_tiling.
+    Offload keeps peak VRAM down on the 5090 while Qwen may still hold
+    host RAM.
+    """
     if pipe is None:
         return pipe
     hooks = getattr(pipe, "_all_hooks", None) or []
@@ -302,6 +458,13 @@ def arm_offload(pipe):
 
 
 def process_rss_mb():
+    """Resident set size of this process.
+
+    Inputs: none.
+    Outputs: int megabytes, or 0 if VmRSS is missing.
+    Side effects: reads /proc/self/status.
+    Units: megabytes.
+    """
     for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
         if line.startswith("VmRSS:"):
             return int(line.split()[1]) // 1024
@@ -309,6 +472,12 @@ def process_rss_mb():
 
 
 def pipeline_dtype(pipe):
+    """dtype of the first available Flux submodule parameters.
+
+    Inputs: pipe or None.
+    Outputs: torch dtype or None.
+    Side effects: none.
+    """
     if pipe is None:
         return None
     for name in ("transformer", "vae", "text_encoder_2", "text_encoder"):
@@ -323,6 +492,13 @@ def pipeline_dtype(pipe):
 
 
 def ensure_bf16(pipe):
+    """Unload path trigger: Flux must stay bfloat16.
+
+    Inputs: pipe.
+    Outputs: pipe. Raises RuntimeError if dtype is set and is not bf16.
+    Side effects: none besides the check. A float32 cast would inflate
+    host RAM; the caller unloads on this error.
+    """
     import torch
     dtype = pipeline_dtype(pipe)
     if dtype is not None and dtype != torch.bfloat16:
@@ -331,6 +507,12 @@ def ensure_bf16(pipe):
 
 
 def ensure_rss():
+    """Unload path trigger: process RSS must stay under RSS_LIMIT_MB.
+
+    Inputs: none.
+    Outputs: current RSS in MB. Raises RuntimeError above the cap.
+    Side effects: reads /proc/self/status.
+    """
     rss = process_rss_mb()
     if rss > RSS_LIMIT_MB:
         raise RuntimeError(f"Flux used {rss} MB of system memory and was unloaded")
@@ -338,11 +520,27 @@ def ensure_rss():
 
 
 def memory_failure(exc):
+    """True when an exception looks like host or CUDA OOM.
+
+    Inputs: exception.
+    Outputs: bool.
+    Side effects: none.
+    """
     text = str(exc).lower()
     return isinstance(exc, MemoryError) or "out of memory" in text or ("cuda" in text and "memory" in text)
 
 
+# ---------------------------------------------------------------------------
+# LoRA attach / detach
+# ---------------------------------------------------------------------------
+
 def clear_lora(pipe):
+    """Unfuse and unload any LoRA on pipe; reset STATE lora fields.
+
+    Inputs: pipe or None.
+    Outputs: none.
+    Side effects: Diffusers unfuse/unload; STATE lora cleared.
+    """
     if pipe is None:
         return
     for name in ("unfuse_lora", "unload_lora_weights"):
@@ -358,6 +556,13 @@ def clear_lora(pipe):
 
 
 def apply_lora(pipe, name, scale=1.0):
+    """Load a library LoRA onto the Diffusers pipe.
+
+    Inputs: pipe; LoRA basename or ""; scale (clamped by lora_scale).
+    Outputs: none. Empty name only clears.
+    Side effects: PEFT import check; load_lora_weights; set_adapters or
+    fuse_lora; STATE lora fields.
+    """
     clear_lora(pipe)
     if not name:
         return
@@ -377,7 +582,17 @@ def apply_lora(pipe, name, scale=1.0):
     STATE["lora_scale"] = weight
 
 
+# ---------------------------------------------------------------------------
+# Diffusers load / unload and pipeline wrappers
+# ---------------------------------------------------------------------------
+
 def load_diffusers(lora="", scale=1.0):
+    """Load FluxPipeline in bf16 with CPU offload, then apply LoRA.
+
+    Inputs: optional LoRA name and scale.
+    Outputs: none. Raises if CUDA is missing or RAM is too low.
+    Side effects: from_pretrained; PIPE global; STATE loaded.
+    """
     global PIPE
     if PIPE is None:
         import torch
@@ -396,6 +611,13 @@ def load_diffusers(lora="", scale=1.0):
 
 
 def unload_diffusers():
+    """Drop PIPE and IMG_PIPE, free hooks, reclaim CUDA, mark sleeping.
+
+    Inputs: none.
+    Outputs: none.
+    Side effects: mutates globals and STATE; set_progress unloading then
+    idle.
+    """
     global PIPE, IMG_PIPE
     pipes = [IMG_PIPE, PIPE]
     PIPE = None
@@ -421,6 +643,13 @@ def unload_diffusers():
 
 
 def txt2img_pipeline():
+    """Return the text-to-image pipe with offload armed.
+
+    Inputs: none; uses PIPE.
+    Outputs: PIPE after arm_offload. If IMG_PIPE exists, its hooks are
+    released first so the two wrappers do not both hold offload state.
+    Side effects: hook changes on the pipes.
+    """
     if IMG_PIPE is not None:
         release_offload(IMG_PIPE)
     return arm_offload(PIPE)
@@ -430,6 +659,13 @@ def img2img_pipeline():
     # ComfyUI Flux img2img keeps one loaded model, VAE-encodes the source image,
     # then samples with denoise. Build the img2img wrapper from those same modules
     # and never recast or reload the weights.
+    """Wrap the already-loaded Flux modules as FluxImg2ImgPipeline.
+
+    Inputs: none; uses PIPE.
+    Outputs: IMG_PIPE after bf16 and RSS checks.
+    Side effects: may construct IMG_PIPE once; releases PIPE offload
+    hooks before arming the img2img wrapper.
+    """
     global IMG_PIPE
     from diffusers import FluxImg2ImgPipeline
     release_offload(PIPE)
@@ -451,6 +687,12 @@ def img2img_pipeline():
 
 
 def load(lora="", scale=1.0):
+    """Wake vLLM or load Diffusers. LoRA forces Diffusers.
+
+    Inputs: optional LoRA name and scale.
+    Outputs: status() dict.
+    Side effects: start_vllm/vllm_wake or load_diffusers.
+    """
     STATE["backend"] = "diffusers" if lora else choose_backend()
     if STATE["backend"] == "vllm":
         start_vllm()
@@ -462,6 +704,12 @@ def load(lora="", scale=1.0):
 
 
 def unload():
+    """Sleep vLLM or unload Diffusers, depending on backend and PIPE.
+
+    Inputs: none.
+    Outputs: status() dict.
+    Side effects: unload_diffusers or vllm_sleep.
+    """
     if PIPE is not None or STATE.get("backend") == "diffusers":
         unload_diffusers()
     elif STATE.get("backend") == "vllm" and vllm_ready():
@@ -471,7 +719,19 @@ def unload():
     return status()
 
 
+# ---------------------------------------------------------------------------
+# Generate paths
+# ---------------------------------------------------------------------------
+
 def generate_vllm(prompt, dest, system=None, seed=42):
+    """Sample one 896x896 image through the vLLM OpenAI-style images API.
+
+    Inputs: prompt; dest Path; optional system override; seed.
+    Outputs: dict {file, prompt, backend}.
+    Side effects: HTTP POST with 600 s timeout; writes dest from b64_json.
+    Units: size is fixed at 896x896 on this path (developer 512 applies
+    to Diffusers via image_size()).
+    """
     body = {
         "model": "u1-image",
         "prompt": image_prompt(prompt, system),
@@ -490,6 +750,13 @@ def generate_vllm(prompt, dest, system=None, seed=42):
 
 
 def resolve_source_image(value):
+    """Resolve an img2img source that must live under inputs/ or outputs/.
+
+    Inputs: value path string. Empty returns None.
+    Outputs: resolved Path or None.
+    Side effects: none. Raises ValueError on traversal, wrong suffix, or
+    a top-level folder other than inputs/outputs.
+    """
     raw = str(value or "").strip()
     if not raw:
         return None
@@ -512,6 +779,13 @@ def resolve_source_image(value):
 
 
 def generate_diffusers(prompt, dest, system=None, seed=42):
+    """Flux schnell txt2img: 4 steps, guidance 0, square image_size().
+
+    Inputs: prompt; dest; optional system; seed.
+    Outputs: dict with file, prompt, backend, lora, lora_scale.
+    Side effects: CUDA sampling; writes dest PNG.
+    Units: width/height in pixels from image_size().
+    """
     import torch
     steps = 4
     pipe = txt2img_pipeline()
@@ -538,6 +812,14 @@ def generate_diffusers(prompt, dest, system=None, seed=42):
 
 
 def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
+    """Flux img2img from a resized RGB draft. 8 steps, default strength 0.62.
+
+    Inputs: prompt; dest; source Path; optional system; seed; strength.
+    Outputs: dict including source path and strength.
+    Side effects: reads source; CUDA sampling; writes dest.
+    Units: strength is the Diffusers denoise fraction (higher = more
+    change). Size is image_size() pixels.
+    """
     import torch
     from PIL import Image
     size = image_size()
@@ -570,6 +852,16 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
 
 
 def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62, hold=False, draft=0, drafts=0):
+    """Claim the GPU, sample one image, then hold or unload Flux.
+
+    Inputs: prompt; dest; system; seed; LoRA name/scale/trigger; optional
+    source image; strength; hold; draft index and total for progress.
+    Outputs: result dict from the chosen generate_* helper.
+    Side effects: claim("flux"); load; write dest; maybe unload; always
+    release. If hold is True and MemAvailable >= HOLD_HOST_MB, Flux stays
+    loaded and release("") leaves the GPU claimed for the next draft.
+    Otherwise release("qwen") wakes the chat model.
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     text = str(prompt or "")
@@ -616,8 +908,20 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
         release("" if held else "qwen")
 
 
+# ---------------------------------------------------------------------------
+# HTTP handler and process shutdown
+# ---------------------------------------------------------------------------
+
 class Handler(BaseHTTPRequestHandler):
+    """Loopback API: /status, /progress, /loras, /load, /unload, /offload, /generate."""
+
     def _send(self, payload, status=200, content_type="application/json"):
+        """Write JSON or raw bytes.
+
+        Inputs: payload; HTTP status; content type.
+        Outputs: none.
+        Side effects: client socket write.
+        """
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -627,6 +931,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        """GET /status, /progress, or /loras.
+
+        /progress returns the raw PROGRESS dict (not live_progress).
+        """
         path = urlparse(self.path).path
         if path in {"/status", "/progress"}:
             self._send(status() if path == "/status" else {"progress": dict(PROGRESS), "busy": STATE["busy"]})
@@ -637,6 +945,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "Not found"}, 404)
 
     def do_POST(self):
+        """POST /load, /unload, /offload, /generate. Non-blocking LOCK.
+
+        /load claims flux then load(). /offload unloads without releasing
+        the GPU (coordinator uses this). /unload without hold releases
+        qwen. /generate writes a PNG under inputs/ or outputs/.
+        Failures unload and return 503.
+        """
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
@@ -700,10 +1015,22 @@ class Handler(BaseHTTPRequestHandler):
             LOCK.release()
 
     def log_message(self, *_args):
+        """Silence access logs.
+
+        Inputs: ignored.
+        Outputs: none.
+        Side effects: none.
+        """
         return
 
 
 def stop_image_children(*_args):
+    """SIGTERM/SIGINT handler: stop the vLLM child, then exit.
+
+    Inputs: signal handler args (ignored).
+    Outputs: none; raises SystemExit(0).
+    Side effects: terminate then kill VLLM_PROC after 5 s.
+    """
     proc = VLLM_PROC
     if proc is not None and proc.poll() is None:
         proc.terminate()

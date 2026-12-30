@@ -1,5 +1,15 @@
+# Image definition for the disconnected skill pod.
+# Role: bake Python 3.11, Blender, FreeCAD, llama-server, CadQuery, LangGraph,
+# the repo tree, and the in-pod MCP servers into localhost/u1-design-local:offline.
+# Built by `make pod-build` (podman) and by pod/install.sh (`make install`) with
+# Podman or Docker. Runtime command is pod/entrypoint.sh. Host launch is
+# pod/run.sh. GPU weights and the host GPU environments stay outside this image.
+# U1_OFFLINE, HF_HUB_OFFLINE, and TRANSFORMERS_OFFLINE keep runtime fetches off.
+# U1_POD_HOST/U1_POD_PORT are the studio bind address inside the container.
+
 FROM docker.io/library/python:3.11-bookworm
 
+# noninteractive apt, project root /app, loopback studio on 47832, unbuffered logs.
 ENV DEBIAN_FRONTEND=noninteractive \
     U1_ROOT=/app \
     U1_OFFLINE=1 \
@@ -10,6 +20,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1
 
+# blender and freecad are the headless binaries used by pod/mcp_blender.py and
+# pod/mcp_freecad.py. cmake/g++/git build llama-server. libgl/xrender/xi/xkb
+# satisfy Blender and FreeCAD even without a display. nodejs is available for
+# any JS helpers copied with the repo. apt lists are removed to shrink the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         blender \
         freecad \
@@ -24,6 +38,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         nodejs \
     && rm -rf /var/lib/apt/lists/*
 
+# Build only llama-server. GGML_NATIVE=OFF keeps the binary portable across
+# CPUs. LLAMA_CURL=OFF disables the built-in downloader. The clone is deleted
+# after install. The model sidecar in entrypoint.sh execs this binary.
 WORKDIR /tmp/llama.cpp
 RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git . \
     && cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release \
@@ -32,8 +49,15 @@ RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git . \
     && rm -rf /tmp/llama.cpp
 
 WORKDIR /app
+# Entire build context (repo root) is copied. .dockerignore, if present, still
+# applies. GPU venvs and weights are expected to be absent or unused here.
 COPY . /app
 
+# CAD/MCP/LangGraph packages match setup-cad.sh plus graph checkpointing.
+# cad_tools.py --test and each MCP --test must pass at build time.
+# Copying lib-dynload .so files into /usr/lib/python3.11 covers FreeCAD's
+# interpreter looking beside the system prefix. inputs/outputs/data/models
+# are created so volume mounts have destinations.
 RUN python -m pip install --upgrade pip \
     && python -m pip install \
         'cadquery>=2.5,<3' \
@@ -57,5 +81,7 @@ RUN python -m pip install --upgrade pip \
     && cp -n /usr/local/lib/python3.11/lib-dynload/*.so /usr/lib/python3.11/lib-dynload/ \
     && mkdir -p /app/inputs /app/outputs /app/data /models
 
+# 47832 studio UI, 8080 optional in-pod llama-server. hostNetwork in the
+# generated Pod YAML publishes these on the host loopback.
 EXPOSE 47832 8080
 ENTRYPOINT ["/app/pod/entrypoint.sh"]
