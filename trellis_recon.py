@@ -25,7 +25,16 @@ def ready():
     )
 
 
-def reconstruct(image_path, dest_stl, longest_mm=100):
+def trellis_pipeline_type(resolution):
+    detail = int(resolution or 384)
+    if detail >= 512:
+        return "1536_cascade"
+    if detail >= 384:
+        return "1024_cascade"
+    return "1024_cascade"
+
+
+def reconstruct(image_path, dest_stl, longest_mm=100, resolution=384):
     if not ready():
         raise RuntimeError("Run make setup-trellis first")
     vendor = ROOT / "vendor" / "TRELLIS.2"
@@ -44,7 +53,11 @@ def reconstruct(image_path, dest_stl, longest_mm=100):
     image = Image.open(image_path).convert("RGBA")
     pipeline = Trellis2ImageTo3DPipeline.from_pretrained(str(weights_dir()))
     pipeline.cuda()
-    mesh = pipeline.run(image)[0]
+    pipeline_type = trellis_pipeline_type(resolution)
+    try:
+        mesh = pipeline.run(image, pipeline_type=pipeline_type)[0]
+    except Exception:
+        mesh = pipeline.run(image)[0]
     vertices = mesh.vertices.detach().cpu().numpy() if hasattr(mesh.vertices, "detach") else mesh.vertices
     faces = mesh.faces.detach().cpu().numpy() if hasattr(mesh.faces, "detach") else mesh.faces
     solid = trimesh.Trimesh(vertices=vertices, faces=faces, process=True)
@@ -73,5 +86,6 @@ if __name__ == "__main__":
     parser.add_argument("image")
     parser.add_argument("stl")
     parser.add_argument("--mm", type=float, default=100)
+    parser.add_argument("--resolution", type=int, default=384)
     args = parser.parse_args()
-    print(json.dumps(reconstruct(args.image, args.stl, args.mm), indent=2))
+    print(json.dumps(reconstruct(args.image, args.stl, args.mm, args.resolution), indent=2))

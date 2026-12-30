@@ -39,7 +39,7 @@ setup-vllm: ## Install vLLM-Omni for the load/unload image endpoint
 image: ## Start the local image endpoint that loads and offloads between tasks
 	python3 image_service.py
 
-pipeline: ## Start the local image to 3D to joints pipeline service
+pipeline: ## Start the local image to 3D to parts pipeline service
 	python3 pipeline_service.py
 
 gpu-coord: ## Start the loopback GPU coordinator for Qwen, Flux and PartCrafter
@@ -63,7 +63,7 @@ test-ui: ## Test viewer and parts planner
 	node pod/markup.test.js
 
 test-cad: ## Test CPU studio, geometry and STEP exports
-	.cad/bin/python -m unittest test_local
+	.cad/bin/python -m unittest test_local test_joints
 	.cad/bin/python cad_tools.py --test
 
 test-gpu: ## Test desktop environment and STL export without inference
@@ -113,7 +113,7 @@ pod-stop: ## Stop the pod, Qwen, Flux, pipeline and GPU coordinator
 test-pod: ## Check local discovery, skill packaging and MCP inventory
 	python3 pod/test_pod.py
 
-test-pipeline: ## Check GPU assignment and joint proposal without inference
+test-pipeline: ## Check GPU assignment and part export without inference
 	python3 mini_pipeline.py --test
 	python3 -m unittest test_pipeline
 

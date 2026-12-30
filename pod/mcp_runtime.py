@@ -13,6 +13,22 @@ def current_job_id():
     return raw if JOB_ID_RE.match(raw) else ""
 
 
+def project_dir():
+    """Name of the current project's folder under outputs/."""
+    job = current_job_id()
+    if not job:
+        return ""
+    base = ROOT / "outputs"
+    if base.is_dir():
+        for marker in base.glob("*/.project"):
+            try:
+                if marker.read_text(encoding="utf-8").strip() == job:
+                    return marker.parent.name
+            except OSError:
+                continue
+    return job
+
+
 def rewrite_output_path(value):
     raw = str(value or "")
     job = current_job_id()
@@ -21,10 +37,11 @@ def rewrite_output_path(value):
     path = Path(raw)
     parts = path.parts
     if parts and parts[0] == "outputs":
-        if len(parts) > 1 and parts[1] == job:
+        folder = project_dir()
+        if len(parts) > 1 and parts[1] in (job, folder):
             return raw
         rest = Path(*parts[1:]) if len(parts) > 1 else Path()
-        return str(Path("outputs") / job / rest)
+        return str(Path("outputs") / folder / rest)
     return raw
 
 
@@ -41,6 +58,8 @@ def safe_path(value, *, write=False, suffixes=None):
     if suffixes and path.suffix.lower() not in suffixes:
         raise ValueError("Unexpected file type")
     if write:
+        if path.exists() and "joints" in path.parts and "source" in path.parts:
+            raise ValueError("That is a source part of the joint draft. Write to a new file name.")
         path.parent.mkdir(parents=True, exist_ok=True)
     elif not path.exists():
         raise ValueError(f"Missing path: {path.relative_to(ROOT)}")
@@ -52,7 +71,7 @@ def rel(path):
 
 
 def outputs():
-    job = current_job_id()
+    job = project_dir()
     folder = ROOT / "outputs" / job if job else ROOT / "outputs"
     folder.mkdir(parents=True, exist_ok=True)
     return folder

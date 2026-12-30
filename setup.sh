@@ -21,7 +21,9 @@ if [[ ! -d vendor/TripoSR ]]; then
   git clone https://github.com/VAST-AI-Research/TripoSR.git vendor/TripoSR
 fi
 git -C vendor/TripoSR rev-parse HEAD > .venv/triposr-revision
-export TORCH_CUDA_ARCH_LIST=12.0
+archs="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | awk 'NF && !seen[$1]++ {print $1}' | paste -sd ';' -)"
+export TORCH_CUDA_ARCH_LIST="${archs:-12.0}"
+echo "Building torchmcubes for CUDA architectures ${TORCH_CUDA_ARCH_LIST}"
 python -m pip install 'numpy<2' 'pybind11' cmake scipy networkx 'scikit-build-core>=1.0'
 python -m pip install --no-build-isolation -r vendor/TripoSR/requirements.txt 'numpy<2' 'transformers<4.50' 'huggingface_hub<1' 'rembg[cpu]' 'mcp>=1.9,<2'
 python -m pip install manifold3d starlette uvicorn python-multipart

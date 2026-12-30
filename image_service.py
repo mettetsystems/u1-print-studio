@@ -41,6 +41,10 @@ PROGRESS = {
     "steps": 0,
     "percent": 0,
     "message": "Idle",
+    "started": 0,
+    "draft": 0,
+    "drafts": 0,
+    "elapsed": 0,
 }
 PIPE = None
 IMG_PIPE = None
@@ -56,6 +60,9 @@ def set_progress(phase, step=0, steps=0, message=""):
     current = int(step or 0)
     if phase == "idle":
         percent = 0
+        PROGRESS["started"] = 0
+        PROGRESS["draft"] = 0
+        PROGRESS["drafts"] = 0
     elif total:
         percent = max(0, min(99, int(100 * current / total)))
     elif phase == "loading":
@@ -64,14 +71,40 @@ def set_progress(phase, step=0, steps=0, message=""):
         percent = 96
     else:
         percent = 20
+    started = float(PROGRESS.get("started") or 0)
+    elapsed = max(0, int(time.time() - started)) if started and phase != "idle" else 0
     PROGRESS.update({
         "phase": phase,
         "step": current,
         "steps": total,
         "percent": percent,
         "message": message or phase,
+        "elapsed": elapsed,
     })
     STATE["steps"] = total
+
+
+def live_progress():
+    progress = dict(PROGRESS)
+    started = float(progress.get("started") or 0)
+    if STATE.get("busy") and started:
+        progress["elapsed"] = max(0, int(time.time() - started))
+        draft = int(progress.get("draft") or 0)
+        drafts = int(progress.get("drafts") or 0)
+        step = int(progress.get("step") or 0)
+        steps = int(progress.get("steps") or 0)
+        bits = []
+        if drafts:
+            bits.append(f"draft {draft or 1}/{drafts}")
+        if steps:
+            bits.append(f"step {step}/{steps}")
+        elif progress.get("phase") and progress.get("phase") != "idle":
+            bits.append(str(progress.get("phase")))
+        if progress["elapsed"]:
+            bits.append(f"{progress['elapsed']}s")
+        if bits:
+            progress["message"] = "Flux " + " · ".join(bits)
+    return progress
 
 
 def on_flux_step(pipe, step, timestep, callback_kwargs):
@@ -136,7 +169,7 @@ def status():
         "lora_scale": STATE.get("lora_scale", 1.0),
         "loras": list_loras(),
         "last_error": STATE["last_error"],
-        "progress": dict(PROGRESS),
+        "progress": live_progress(),
         "endpoint": f"http://{HOST}:{PORT}",
         "vllm": vllm_url() if STATE["backend"] == "vllm" else "",
     }
@@ -536,7 +569,7 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     }
 
 
-def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62, hold=False):
+def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62, hold=False, draft=0, drafts=0):
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     text = str(prompt or "")
@@ -547,6 +580,9 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     from gpu_coord import claim, release
     claim("flux")
     held = False
+    PROGRESS["started"] = time.time()
+    PROGRESS["draft"] = int(draft or 0)
+    PROGRESS["drafts"] = int(drafts or 0)
     try:
         ensure_memory(need_load=PIPE is None)
         if source or lora:
@@ -646,6 +682,8 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("image") or payload.get("source") or "",
                     payload.get("strength", 0.62),
                     bool(payload.get("hold")),
+                    payload.get("draft") or 0,
+                    payload.get("drafts") or 0,
                 )
                 result.update(status())
                 self._send(result)

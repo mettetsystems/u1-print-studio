@@ -65,7 +65,7 @@ def list_downloads(job_id=None):
     seen = set()
 
     def add(path):
-        if not path.is_file() or path.name == ".gitkeep":
+        if not path.is_file() or path.name in {".gitkeep", ".project"}:
             return
         try:
             rel = str(path.resolve().relative_to(root))
@@ -80,6 +80,10 @@ def list_downloads(job_id=None):
 
     if folder.is_dir():
         for path in sorted(folder.rglob("*")):
+            add(path)
+    legacy = root / "outputs" / str(job_id)
+    if legacy.is_dir() and legacy.resolve() != folder.resolve():
+        for path in sorted(legacy.rglob("*")):
             add(path)
     for rel in project_recorded_files(job_id):
         add(root / rel)

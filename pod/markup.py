@@ -87,6 +87,7 @@ def clean_item(item):
         "scale": scale,
         "translate": [round(v, 3) for v in translate],
         "rotate": [round(v, 3) for v in rotate],
+        **({"where": safe_text(item["where"], 80)} if item.get("where") else {}),
     }
 
 
@@ -128,6 +129,8 @@ def delete_item(job_id, item_id):
 
 def item_summary(item):
     bits = [item["tag"], item["file"], f"hit {item['hit_mm']} mm"]
+    if item.get("where"):
+        bits.append(item["where"])
     if item["scale"] != 1:
         bits.append(f"scale {item['scale']}")
     if any(item["translate"]):

@@ -127,6 +127,25 @@ def prepare(state: JobState) -> JobState:
     }
 
 
+async def first_joint_draft(job_id):
+    """Fit the first joint draft onto freshly made PartCrafter parts."""
+    import asyncio
+    try:
+        from joint_plan import draft_for_parts
+        return await asyncio.to_thread(draft_for_parts, job_id)
+    except Exception as exc:
+        open_store().write(job_id, "rejection", "joint_draft", str(exc)[:400], exact=True)
+        return None
+
+
+def joint_request(job_id, prompt):
+    try:
+        from joint_plan import load_plan, wants_draft
+        return bool(load_plan(job_id)) or wants_draft(job_id, prompt)
+    except Exception:
+        return False
+
+
 def route_job(state: JobState) -> JobState:
     store = open_store()
     job_id = state["job_id"]
@@ -158,12 +177,15 @@ def route_job(state: JobState) -> JobState:
         elif not selected and image_review_ready() and not wants_mechanical(state.get("prompt") or "", store, job_id):
             chosen = {"path": "text-image-3d", "reason": "Flux is ready for a collaborative draft before 3D."}
     review = load_state(job_id)
-    if channel == "pipeline" and review.get("review") == "awaiting_approval":
-        chosen = {"path": "text-image-3d", "reason": "A Flux draft is waiting for collaborative review."}
+    if channel == "pipeline" and review.get("review") in {"awaiting_approval", "awaiting_mesh"}:
+        chosen = {"path": "text-image-3d", "reason": "A Flux draft or reconstructed mesh is waiting for review."}
     store.write(job_id, "path", "modeling_path", chosen["path"], exact=True)
     store.write(job_id, "decision", "graph_stage", "route", exact=True)
-    if channel == "pipeline" and review.get("review") == "awaiting_approval":
+    if channel == "pipeline" and review.get("review") in {"awaiting_approval", "awaiting_mesh"}:
         stage = "text-image-3d"
+    elif channel == "cad" and state.get("missing") and joint_request(job_id, state.get("prompt") or ""):
+        # Joint drafts start from best-effort sizes, so they skip the dimension question.
+        stage = chosen["path"]
     else:
         stage = "ask" if state.get("missing") else chosen["path"]
     return {"route": chosen["path"], "route_reason": chosen["reason"], "stage": stage}
@@ -185,11 +207,17 @@ async def run_code_3d(state: JobState) -> JobState:
     store = open_store()
     store.write(state["job_id"], "decision", "graph_stage", "code-3d", exact=True)
     try:
+        import asyncio
+        from joint_plan import draft_message, ensure_draft
+        drafted = await asyncio.to_thread(ensure_draft, state["job_id"], state.get("prompt") or "")
         result = await chat(state.get("messages") or [{"role": "user", "content": state.get("prompt") or ""}],
                             job_id=state["job_id"])
+        reply = result.get("reply") or ""
+        if drafted:
+            reply = draft_message(drafted) + "\n\n" + reply
         return {
             "stage": "inspect",
-            "reply": result.get("reply") or "",
+            "reply": reply,
             "transcript": result.get("transcript") or [],
             "error": "",
         }
@@ -219,7 +247,7 @@ def pipeline_request(path, payload=None, timeout=30):
 
 
 def pipeline_busy(report):
-    return str((report or {}).get("state") or "") in {"queued", "drafting", "running"}
+    return str((report or {}).get("state") or "") in {"queued", "drafting", "running", "reconstructing", "crafting"}
 
 
 async def wait_for_pipeline(key, wanted, store, job_id):
@@ -257,6 +285,8 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         record_approval,
         record_brief,
         record_draft,
+        record_mesh,
+        record_mesh_approval,
     )
     store = open_store()
     job_id = state["job_id"]
@@ -271,7 +301,47 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             "lora_trigger": review.get("lora_trigger") or "",
             "hold": True,
             "count": review.get("draft_count") if review.get("draft_count") is not None else 3,
+            "project_name": (store.get_job(job_id) or {}).get("title") or "",
         }
+        if review.get("review") == "awaiting_mesh":
+            key = review.get("pipeline_id")
+            current = pipeline_request(f"/jobs/{key}") if key else {}
+            if pipeline_busy(current):
+                return {
+                    "stage": "await_review",
+                    "pipeline": current,
+                    "files": state.get("files") or [],
+                    "error": "",
+                    "reply": "The reconstructed mesh is still being prepared. Wait for it to finish, then inspect it in the model viewer.",
+                }
+            if APPROVE_RE.search(prompt) or "partcrafter" in prompt.lower():
+                if not review.get("mesh_file"):
+                    raise RuntimeError("Review the reconstructed mesh before PartCrafter")
+                record_mesh_approval(job_id)
+                pipeline_request(f"/jobs/{key}/parts", {
+                    "longest_mm": 100,
+                    "num_parts": 9,
+                    "job_id": job_id,
+                    "project_name": lora_spec.get("project_name") or "",
+                })
+                report = await wait_for_pipeline(key, {"done"}, store, job_id)
+                if report.get("state") != "done":
+                    raise RuntimeError(report.get("error") or "PartCrafter failed after mesh review")
+                files = pipeline_files(report)
+                for path in files:
+                    store.write(job_id, "file", path, path, exact=True)
+                from artifacts import record_parts
+                record_parts(job_id, [path for path in files if str(path).endswith(".stl")])
+                await first_joint_draft(job_id)
+                return {"stage": "inspect", "pipeline": report, "files": files, "error": "",
+                        "reply": "3D assets created, move to Agentic CAD for further refinement"}
+            return {
+                "stage": "await_review",
+                "pipeline": current,
+                "files": [review.get("mesh_file")] if review.get("mesh_file") else [],
+                "error": "",
+                "reply": "Inspect the reconstructed mesh in the model viewer. Continue to PartCrafter when the shape looks right, or start a new Flux draft if you want a different image.",
+            }
         if review.get("review") == "awaiting_approval" and APPROVE_RE.search(prompt):
             if not review.get("draft_image"):
                 raise RuntimeError("Approve a Flux image before starting 3D")
@@ -280,23 +350,41 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             pipeline_request(f"/jobs/{key}/approve", {
                 "image": review.get("draft_image"),
                 "longest_mm": 100,
-                "num_parts": 3,
-                "resolution": 256,
-                "joint": "ball",
+                "resolution": review.get("mesh_detail") if review.get("mesh_detail") is not None else 384,
                 "recon_backend": review.get("recon_backend") or "triposr",
                 "job_id": job_id,
+                "project_name": lora_spec.get("project_name") or "",
+            })
+            report = await wait_for_pipeline(key, {"awaiting_mesh"}, store, job_id)
+            if report.get("state") != "awaiting_mesh":
+                raise RuntimeError(report.get("error") or "3D reconstruction failed after approval")
+            recon = (((report.get("report") or {}).get("stages") or {}).get("recon") or {})
+            mesh = recon.get("file")
+            record_mesh(job_id, mesh)
+            files = pipeline_files(report)
+            return {"stage": "await_review", "pipeline": report, "files": files, "error": "",
+                    "reply": "Approved the Flux draft and reconstructed the mesh. Inspect it in the model viewer, then continue to PartCrafter."}
+        if review.get("review") == "done" and review.get("mesh_file") and ("partcrafter" in prompt.lower() or APPROVE_RE.search(prompt)):
+            key = review.get("pipeline_id")
+            record_mesh_approval(job_id)
+            pipeline_request(f"/jobs/{key}/parts", {
+                "longest_mm": 100,
+                "num_parts": 9,
+                "job_id": job_id,
+                "project_name": lora_spec.get("project_name") or "",
             })
             report = await wait_for_pipeline(key, {"done"}, store, job_id)
             if report.get("state") != "done":
-                raise RuntimeError(report.get("error") or "3D pipeline failed after approval")
+                raise RuntimeError(report.get("error") or "PartCrafter failed after mesh review")
             files = pipeline_files(report)
             for path in files:
                 store.write(job_id, "file", path, path, exact=True)
             from artifacts import record_parts
             record_parts(job_id, [path for path in files if str(path).endswith(".stl")])
+            await first_joint_draft(job_id)
             return {"stage": "inspect", "pipeline": report, "files": files, "error": "",
-                    "reply": "Approved the Flux draft. TripoSR and PartCrafter finished. Pull the parts into Agentic CAD to refine them."}
-        if review.get("review") == "awaiting_approval":
+                    "reply": "3D assets created, move to Agentic CAD for further refinement"}
+        if review.get("review") in {"awaiting_approval", "done"} and review.get("pipeline_id"):
             selected = review.get("draft_image") if review.get("draft_chosen") else ""
             key = review.get("pipeline_id")
             current = pipeline_request(f"/jobs/{key}") if key else {}
@@ -326,6 +414,8 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 redraft["image"] = selected
                 redraft["strength"] = 0.62
             try:
+                from artifacts import save_state
+                save_state(job_id, pipeline_id=key, review="drafting")
                 pipeline_request(f"/jobs/{key}/redraft", redraft)
             except RuntimeError as exc:
                 if "Wait for the current Flux draft" in str(exc) or "already running" in str(exc).lower():
@@ -349,13 +439,13 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                     "I revised the selected Flux image from your feedback and the draft artifacts.\n"
                     f"Source: {selected}\n"
                     f"Brief: {brief}\n"
-                    "Review the new images. Select one to keep working on it, send more feedback, or approve it to continue to TripoSR and PartCrafter."
+                    "Review the new images. Select one to keep working on it, send more feedback, or approve it to reconstruct the 3D mesh."
                 )
             else:
                 reply = (
                     "I revised the Flux brief from your feedback and the draft artifacts.\n"
                     f"Brief: {brief}\n"
-                    "Review the new images. Select one to revise that image, send more feedback, or approve it to continue to TripoSR and PartCrafter."
+                    "Review the new images. Select one to revise that image, send more feedback, or approve it to reconstruct the 3D mesh."
                 )
             return {
                 "stage": "await_review",
@@ -370,6 +460,8 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         key = started.get("id")
         if not key:
             raise RuntimeError(started.get("error") or "Flux draft did not start")
+        from artifacts import save_state
+        save_state(job_id, pipeline_id=key, review="drafting")
         report = await wait_for_pipeline(key, {"awaiting_approval"}, store, job_id)
         if report.get("state") != "awaiting_approval":
             raise RuntimeError(report.get("error") or "Flux draft failed")
@@ -384,7 +476,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             "reply": (
                 "I made a first-guess Flux brief from the job artifacts and generated a draft image.\n"
                 f"Brief: {brief}\n"
-                "Review the image with me. Send feedback to redraft, or approve it to continue to TripoSR and PartCrafter."
+                "Review the image with me. Send feedback to redraft, or approve it to reconstruct the 3D mesh."
             ),
         }
     except Exception as exc:
@@ -400,7 +492,7 @@ def hold_review(state: JobState) -> JobState:
     store.write(state["job_id"], "decision", "graph_stage", "await_review", exact=True)
     return {
         "stage": "await_review",
-        "reply": state.get("reply") or "Review the Flux draft with the agent.",
+        "reply": state.get("reply") or "Review the Flux draft or reconstructed mesh with the agent.",
         "pipeline": state.get("pipeline") or {},
         "files": state.get("files") or [],
     }

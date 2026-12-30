@@ -13,6 +13,17 @@ def image_size():
     return 512 if enabled() else 896
 
 
+def clamp_mesh_detail(value, default=384):
+    try:
+        detail = int(value)
+    except (TypeError, ValueError):
+        detail = int(default)
+    allowed = (128, 256, 384, 512)
+    if detail in allowed:
+        return detail
+    return min(allowed, key=lambda item: abs(item - detail))
+
+
 def clamp_draft_count(value, default=3):
     try:
         count = int(value)
@@ -32,7 +43,7 @@ def llama_ctx():
     raw = os.environ.get("U1_LLAMA_CTX", "").strip()
     if raw.isdigit():
         return raw
-    return "4096" if enabled() else "8192"
+    return "8192"
 
 
 def chat_alias():

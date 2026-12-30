@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from gpu_assign import assign, find_5090, route, sufficient
-from mini_pipeline import propose_joints, status
+from mini_pipeline import craft_pipeline, status
 from prompts import catalog, chat_system, image_prompt
 import image_service
 
@@ -44,17 +44,37 @@ class Tests(unittest.TestCase):
         self.assertIn("recon_backends", report)
         self.assertIn("gpus", report)
 
-    def test_joint_proposal_needs_nearby_parts(self):
+    def test_partcrafter_writes_plain_upright_parts(self):
+        import tempfile
+        from pathlib import Path
         import trimesh
-        left = trimesh.creation.box(extents=[20, 20, 20])
-        right = trimesh.creation.box(extents=[20, 20, 20])
-        right.apply_translation([18, 0, 0])
-        far = trimesh.creation.box(extents=[10, 10, 10])
-        far.apply_translation([80, 0, 0])
-        joints = propose_joints([left, right, far], "pivot")
-        pairs = {tuple(item["parts"]) for item in joints}
-        self.assertIn((0, 1), pairs)
-        self.assertNotIn((0, 2), pairs)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "kit"
+            src.mkdir()
+            trimesh.creation.box(extents=[1, 3, 1]).export(str(src / "part_00.glb"))
+            head = trimesh.creation.box(extents=[1, 1, 1])
+            head.apply_translation([0, 2, 0])
+            head.export(str(src / "part_01.glb"))
+            image, recon = root / "a.png", root / "a.stl"
+            image.write_bytes(b"png")
+            recon.write_bytes(b"stl")
+            with patch.dict(os.environ, {"U1_ROOT": tmp}):
+                folder, n = __import__("asset_names").next_generation_folder("job", "Knight")
+                report = {"folder": str(folder), "generation": n, "job_id": "job", "project_name": "Knight",
+                          "stages": {"image": {"file": str(image)}, "recon": {"file": str(recon)}}}
+                with patch("mini_pipeline.status", return_value={"route": {"path": "text-image-3d"}}), \
+                        patch("mini_pipeline.assign", return_value={"parts": {}}), \
+                        patch("mini_pipeline.craft_parts", return_value=src):
+                    first = craft_pipeline(report, 100, 2)
+                    second = craft_pipeline(first, 100, 2)
+            parts = first["stages"]["parts"]
+            self.assertNotIn("joints", parts)
+            self.assertNotIn("cuts", parts)
+            self.assertEqual([Path(p).name for p in parts["files"]], ["Knight-01-part_00.stl", "Knight-01-part_01.stl"])
+            self.assertGreater(trimesh.load(parts["files"][1]).bounds[0][2], 70)
+            self.assertEqual(second["generation"], 2)
+            self.assertTrue(Path(parts["files"][0]).is_file())
 
     def test_default_prompts_target_printable_models(self):
         prompts = catalog()
@@ -93,6 +113,8 @@ class Tests(unittest.TestCase):
         self.assertIn("progress", report)
         self.assertEqual(report["progress"]["phase"], "idle")
         self.assertIn("hold", __import__("inspect").signature(image_service.generate).parameters)
+        self.assertIn("drafts", __import__("inspect").signature(image_service.generate).parameters)
+        self.assertIn("elapsed", image_service.live_progress())
         source = __import__("inspect").getsource(image_service)
         self.assertNotIn("from_pipe", source)
         self.assertIn("FluxImg2ImgPipeline(", __import__("inspect").getsource(image_service.img2img_pipeline))
@@ -147,9 +169,15 @@ class Tests(unittest.TestCase):
             self.assertEqual(chat_alias(), "Qwen3-32B-Q4_K_M")
             self.assertEqual(image_size(), 896)
             self.assertEqual(draft_count(), 3)
-        from u1_dev import clamp_draft_count
+        from u1_dev import clamp_draft_count, clamp_mesh_detail
         self.assertEqual(clamp_draft_count(0), 1)
         self.assertEqual(clamp_draft_count(9), 6)
+        self.assertEqual(clamp_mesh_detail(100), 128)
+        self.assertEqual(clamp_mesh_detail(400), 384)
+        self.assertEqual(clamp_mesh_detail(512), 512)
+        from mini_pipeline import partcrafter_detail
+        self.assertEqual(partcrafter_detail(384)["num_tokens"], 2048)
+        self.assertEqual(partcrafter_detail(512)["hierarchical_octree_depth"], 10)
 
     def test_source_image_stays_in_project_folders(self):
         from image_service import resolve_source_image
@@ -170,11 +198,49 @@ class Tests(unittest.TestCase):
             "a": {"state": "drafting"},
             "b": {"state": "awaiting_approval"},
             "c": {"state": "running"},
+            "d": {"state": "awaiting_mesh"},
+            "e": {"state": "reconstructing"},
+            "f": {"state": "crafting"},
         }
         self.assertTrue(repair_interrupted_jobs(jobs))
         self.assertEqual(jobs["a"]["state"], "failed")
         self.assertEqual(jobs["b"]["state"], "awaiting_approval")
         self.assertEqual(jobs["c"]["error"], "Interrupted by service shutdown")
+        self.assertEqual(jobs["d"]["state"], "awaiting_mesh")
+        self.assertEqual(jobs["e"]["state"], "failed")
+        self.assertEqual(jobs["f"]["state"], "failed")
+
+    def test_partcrafter_launch_includes_vendor_src(self):
+        source = __import__("inspect").getsource(__import__("mini_pipeline").craft_parts)
+        self.assertIn('merged_env["PYTHONPATH"]', source)
+        self.assertIn("str(vendor)", source)
+        finish = __import__("inspect").getsource(__import__("mini_pipeline").finish_pipeline)
+        self.assertIn("reconstruct_pipeline", finish)
+        self.assertIn("craft_pipeline", finish)
+        recon = __import__("inspect").getsource(__import__("mini_pipeline").reconstruct_pipeline)
+        self.assertNotIn("craft_parts", recon)
+        parts = __import__("inspect").getsource(__import__("mini_pipeline").craft_pipeline)
+        self.assertIn("Review the reconstructed mesh before PartCrafter", parts)
+        self.assertIn("num_parts=9", parts)
+        self.assertIn("Use 1 to 16 parts", parts)
+
+    def test_project_assets_use_name_and_generation_count(self):
+        import tempfile
+        from pathlib import Path
+        from asset_names import next_generation_folder, project_folder, project_slug
+        self.assertEqual(project_slug("Owl figurine"), "Owl-figurine")
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"U1_ROOT": tmp}):
+                folder = project_folder("job1", "Owl figurine")
+                self.assertEqual(folder, Path(tmp) / "outputs" / "Owl-figurine")
+                first, n1 = next_generation_folder("job1", "Owl figurine")
+                second, n2 = next_generation_folder("job1", "Owl figurine")
+                self.assertEqual(n1, 1)
+                self.assertEqual(n2, 2)
+                self.assertEqual(first.name, "Owl-figurine-01")
+                self.assertEqual(second.name, "Owl-figurine-02")
+                other = project_folder("job2", "Owl figurine")
+                self.assertEqual(other.name, "Owl-figurine-2")
 
     def test_lora_names_stay_local(self):
         from lora import resolve_lora, safe_lora_name

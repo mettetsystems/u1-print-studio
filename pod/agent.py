@@ -89,17 +89,18 @@ async def call_mcp(qualified, arguments, job_id=None):
         async with ClientSession(reader, writer) as client:
             await client.initialize()
             result = await client.call_tool(tool_name, arguments or {})
-            if result.isError:
-                raise RuntimeError(str(result.content)[:2000])
-            if result.structuredContent:
-                return result.structuredContent
-            if result.content:
-                text = getattr(result.content[0], "text", str(result.content[0]))
-                try:
-                    return json.loads(text)
-                except json.JSONDecodeError:
-                    return {"text": text}
-            return {"ok": True}
+    # Raise outside the client context so the tool's own message survives.
+    if result.isError:
+        raise RuntimeError(" ".join(getattr(c, "text", str(c)) for c in result.content)[:2000])
+    if result.structuredContent:
+        return result.structuredContent
+    if result.content:
+        text = getattr(result.content[0], "text", str(result.content[0]))
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return {"text": text}
+    return {"ok": True}
 
 
 def openai_name(name):
@@ -238,6 +239,25 @@ def _complete_text(prompt, endpoint):
     return text
 
 
+def complete_json(prompt, endpoint=None):
+    import re
+    endpoint = endpoint or discover().get("selected")
+    if not endpoint:
+        raise RuntimeError("No local model endpoint is reachable.")
+    with gpu_session("qwen"):
+        data = post_chat(endpoint, {
+            "model": endpoint.get("model") or "local",
+            "messages": [
+                {"role": "system", "content": "You edit articulation plans for 3D printed figures. Reply with JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+        })
+    text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
 def draft_brief(user_text, feedback="", previous="", packet=""):
     request = " ".join(str(user_text or "").split())
     artifact_note = f"\nCurrent job artifacts:\n{packet}" if packet else ""
@@ -273,7 +293,46 @@ def latest_user_text(messages):
     return ""
 
 
-def build_system(endpoint, inventory, store, job_id, query):
+COMPACT_TOOLS = {"inspect_stl", "adjust_stl", "boolean_stl", "add_joint", "locate_on_object", "joint_draft",
+                 "list_joints", "write_file", "run_cadquery", "read_file", "import_stl", "export_stl"}
+
+
+def small_context():
+    try:
+        return bool(json.loads((ROOT / "pod" / "sandbox.json").read_text(encoding="utf-8")).get("dev"))
+    except (OSError, ValueError):
+        return False
+
+
+def compact_system(job_id, query):
+    """Short instructions that fit the developer model's context window."""
+    sys.path.insert(0, str(ROOT))
+    from joint_catalog import JOINT_BY_ID, ORIENTATION_TEXT
+    from joint_plan import context
+    from artifacts import load_state, project_parts
+    from markup import job_summary
+    state = load_state(job_id)
+    parts = project_parts(job_id)[-8:]
+    return "\n".join(filter(None, [
+        "You are the local U1 Agentic CAD assistant for printable 3D models. Units are millimeters. Never submit a print.",
+        "Call the provided tools to inspect and change STL files. Keep originals and write new files under "
+        + (state.get("output_dir") or "outputs") + "/. Report the files you wrote. Be brief.",
+        "Orientation: " + ORIENTATION_TEXT,
+        "Use locate_on_object to turn those words into coordinates and add_joint to attach a joint. "
+        "add_joint names its own output file. Never move an object with adjust_stl to imitate a joint. "
+        "Pinned joints in the draft are exact spots the user chose. Apply all pinned notes in one pass. "
+        "Mirrored pairs share one joint entry; split a part only on request with joint_draft guide 'split <part>'. "
+        "Use joint_draft to create, guide or build the project's joint plan.",
+        "Joint ids: " + ", ".join(JOINT_BY_ID),
+        context(job_id)[:2200],
+        ("Parts: " + ", ".join(parts)) if parts else "",
+        ("Markup:\n" + job_summary(job_id)[-600:]) if job_summary(job_id) else "",
+    ]))
+
+
+def build_system(endpoint, inventory, store, job_id, query, compact=False):
+    if compact:
+        return compact_system(job_id, query)
     sys.path.insert(0, str(ROOT))
     from prompts import chat_system
     safe_endpoint = {k: v for k, v in dict(endpoint).items() if k != "api_key"}
@@ -333,23 +392,35 @@ async def chat(messages, endpoint=None, job_id=None):
         if item.get("role") == "user":
             record_facts(store, job_id, extract_facts(item.get("content"), source="user"))
     inventory = await list_mcp_tools()
-    tools = openai_tools(inventory) + MEMORY_TOOLS
+    compact = small_context()
+    tools = compact_tools(inventory) if compact else openai_tools(inventory) + MEMORY_TOOLS
     query = latest_user_text(messages)
     from artifacts import record_request
     record_request(job_id, query)
     history = [
-        {"role": "system", "content": build_system(endpoint, inventory, store, job_id, query)},
+        {"role": "system", "content": build_system(endpoint, inventory, store, job_id, query, compact)},
         {"role": "user", "content": query},
     ]
     transcript = []
     use_tools = True
     with gpu_session("qwen"):
-        return await _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools)
+        return await _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact)
 
 
-async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools):
+def compact_tools(inventory):
+    keep = [{**s, "tools": [t for t in s["tools"] if t["tool"] in COMPACT_TOOLS and s["name"] in ("u1-workspace", "blender")]}
+            for s in inventory]
+    return openai_tools(keep)
+
+
+async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact=False):
     for _ in range(MAX_TURNS):
-        history[0]["content"] = build_system(endpoint, inventory, store, job_id, query)
+        history[0]["content"] = build_system(endpoint, inventory, store, job_id, query, compact)
+        if not use_tools:
+            history[0]["content"] += (
+                "\n\nIf you need a tool, reply with JSON only: "
+                '{"tool":"server__name","arguments":{}} or {"final":"answer"}.'
+            )
         payload = {
             "model": endpoint.get("model") or "local",
             "messages": history,
@@ -361,6 +432,10 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
         try:
             data = post_chat(endpoint, payload)
         except Exception:
+            if use_tools and not compact:
+                compact = True
+                tools = compact_tools(inventory)
+                continue
             if use_tools:
                 use_tools = False
                 history[0]["content"] += (
@@ -406,7 +481,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
             history.append({
                 "role": "tool",
                 "tool_call_id": call.get("id", qualified),
-                "content": json.dumps(result)[:8000],
+                "content": json.dumps(result)[:2500 if compact else 8000],
             })
     reply = "Stopped after the local turn limit. Partial tool results are attached."
     record_facts(store, job_id, extract_facts(reply, source="assistant"))

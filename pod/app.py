@@ -123,9 +123,15 @@ def work_progress(job_id=""):
             pipeline = {}
     image_progress = image.get("progress") or {}
     turn_busy = bool(job_id and turn_lock(job_id).locked())
-    busy = bool(turn_busy or image.get("busy") or stage in {"queued", "drafting", "running"})
+    if image.get("busy") and stage not in {"queued", "drafting", "running", "reconstructing", "crafting"}:
+        stage = "drafting"
+    busy = bool(turn_busy or image.get("busy") or stage in {"queued", "drafting", "running", "reconstructing", "crafting"})
     percent = int(image_progress.get("percent") or 0)
     message = image_progress.get("message") or ""
+    elapsed = int(image_progress.get("elapsed") or 0)
+    owner = str(gpu.get("owner") or "")
+    if busy and owner in {"", "idle"}:
+        owner = "flux" if image.get("busy") or image.get("loaded") else (owner or "busy")
     if stage == "queued":
         percent = max(percent, 5)
         message = message or "Flux draft queued"
@@ -134,20 +140,36 @@ def work_progress(job_id=""):
         message = message or "Generating Flux draft"
     elif stage == "running":
         percent = max(percent, 70)
-        message = "Reconstructing 3D and splitting parts"
+        message = "Reconstructing 3D"
+    elif stage == "reconstructing":
+        percent = max(percent, 70)
+        message = "Reconstructing 3D mesh"
+    elif stage == "crafting":
+        percent = max(percent, 85)
+        message = "Splitting parts with PartCrafter"
     if turn_busy and (not message or message == "Idle"):
         message = "Working with the agent"
+    if elapsed and message and f"{elapsed}s" not in message:
+        message = f"{message} · {elapsed}s"
     if not busy:
         percent = 0
         message = "Idle"
+        owner = owner or "idle"
+    detail = "\n".join([
+        message or ("Working" if busy else "Idle"),
+        f"GPU: {owner or 'idle'} · image {'busy' if image.get('busy') else ('loaded' if image.get('loaded') else 'offloaded')} · pipeline {stage or 'idle'}",
+        f"Qwen {'sleeping' if (gpu.get('qwen') or {}).get('sleeping') else 'awake'} · Flux {'loaded' if (gpu.get('flux') or {}).get('loaded') or image.get('loaded') else 'offloaded'}",
+    ])
     return {
         "busy": busy,
         "percent": percent,
         "message": message or ("Working" if busy else "Idle"),
+        "detail": detail,
+        "elapsed": elapsed,
         "indeterminate": bool(busy and percent < 12),
         "stage": stage,
         "image": image_progress,
-        "gpu": {"owner": gpu.get("owner") or "", "service": bool(gpu.get("service"))},
+        "gpu": {"owner": owner, "service": bool(gpu.get("service"))},
         "pipeline": {"id": pipeline.get("id") or "", "state": stage},
     }
 
@@ -213,6 +235,9 @@ def project_payload(job):
     item["design_request"] = design_request_allowed(job["id"])
     item["recon_backend"] = state.get("recon_backend") or "triposr"
     item["draft_count"] = state.get("draft_count") if state.get("draft_count") is not None else 3
+    item["mesh_detail"] = state.get("mesh_detail") if state.get("mesh_detail") is not None else 384
+    item["mesh_file"] = state.get("mesh_file") or ""
+    item["mesh_approved"] = bool(state.get("mesh_approved"))
     item["output_dir"] = state.get("output_dir") or f"outputs/{job['id']}"
     from artifacts import read_conversation
     item["conversation"] = read_conversation(job["id"])
@@ -239,6 +264,21 @@ async def projects_create(request: Request):
     if pipeline in {"code-3d", "text-image-3d"}:
         set_pipeline(job_id, pipeline)
     return JSONResponse(project_payload(store.get_job(job_id)), 201)
+
+
+async def projects_mesh_detail(request: Request):
+    from memory import open_store
+    from artifacts import set_mesh_detail
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        set_mesh_detail(job_id, payload.get("mesh_detail") or payload.get("resolution") or 384)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(store.get_job(job_id)))
 
 
 async def projects_draft_count(request: Request):
@@ -377,17 +417,19 @@ async def projects_handoff(request: Request):
     if not parts:
         return JSONResponse({"error": "This project has no STL parts to refine yet"}, 422)
     set_pipeline(job_id, "code-3d")
-    prompt = (
-        "Use code-3d and the Agentic CAD pipeline. Refine these parts from the image pipeline. "
-        "Inspect each STL first, keep the originals, and write adjusted files under outputs/. Parts: "
-        + ", ".join(parts)
-    )
-    try:
-        result = await run_job([{"role": "user", "content": prompt}], job_id=job_id, prompt=prompt, pipeline="code-3d", channel="cad")
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)[:800]}, 503)
-    result["parts"] = parts
-    return JSONResponse(result)
+    import joint_plan
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        try:
+            plan = await asyncio.to_thread(joint_plan.draft_for_parts, job_id) or joint_plan.load_plan(job_id)
+            if not plan:
+                plan = await asyncio.to_thread(joint_plan.create_draft, job_id)
+        except Exception as exc:
+            return JSONResponse({"error": "Could not draft joints: " + str(exc)[:600]}, 503)
+    return JSONResponse({"reply": joint_plan.draft_message(plan), "parts": parts, "plan": plan,
+                         "stage": "await_review", "route": "code-3d"})
 
 
 async def projects_rename(request: Request):
@@ -482,7 +524,7 @@ async def projects_simple_redraft(request: Request):
         return JSONResponse({"error": TURN_BUSY}, 409)
     async with lock:
         state = load_state(job_id)
-        if state.get("review") != "awaiting_approval":
+        if state.get("review") not in {"awaiting_approval", "awaiting_mesh", "done"}:
             return JSONResponse({"error": "Generate a Flux draft before a simple redraft"}, 422)
         key = str(state.get("pipeline_id") or "")
         if not key:
@@ -507,11 +549,14 @@ async def projects_simple_redraft(request: Request):
             "lora_scale": state.get("lora_scale") if state.get("lora_scale") is not None else 1.0,
             "lora_trigger": state.get("lora_trigger") or "",
             "count": state.get("draft_count") if state.get("draft_count") is not None else 3,
+            "project_name": (open_store().get_job(job_id) or {}).get("title") or "",
         }
         if selected:
             redraft["image"] = selected
             redraft["strength"] = 0.62
         try:
+            from artifacts import save_state
+            save_state(job_id, pipeline_id=key, review="drafting")
             pipeline_request(f"/jobs/{key}/redraft", redraft, timeout=15)
             report = await wait_for_pipeline_job(key, {"awaiting_approval"})
             if report.get("state") != "awaiting_approval":
@@ -520,12 +565,13 @@ async def projects_simple_redraft(request: Request):
             image = image_stage.get("file")
             record_draft(job_id, key, image, brief or prompt, seed=report.get("seed") or 43, images=image_stage.get("files") or [])
         except Exception as exc:
+            save_state(job_id, review="awaiting_approval")
             append_conversation(job_id, "agent", str(exc)[:800], channel="pipeline")
             return JSONResponse({"error": str(exc)[:800]}, 503)
         reply = (
             "Simple redraft kept Flux loaded and applied the feedback"
             + (" to the selected image." if selected else " from the current brief.")
-            + " Review the new image, send another simple redraft, run a full Qwen redraft, or approve it to continue to 3D."
+            + " Review the new image, send another simple redraft, run a full Qwen redraft, or approve it to reconstruct the 3D mesh."
         )
         append_conversation(job_id, "agent", reply, channel="pipeline")
         result = project_payload(open_store().get_job(job_id))
@@ -536,6 +582,138 @@ async def projects_simple_redraft(request: Request):
             "review": True,
             "pipeline": {"id": key, **report},
             "job_id": job_id,
+        })
+        return JSONResponse(result)
+
+
+def pipeline_form(payload, state):
+    return {
+        "longest_mm": float(payload.get("longest_mm") or 100),
+        "resolution": int(payload.get("resolution") or state.get("mesh_detail") or 384),
+        "num_parts": int(payload.get("num_parts") or 9),
+        "recon_backend": payload.get("recon_backend") or state.get("recon_backend") or "triposr",
+        "job_id": state.get("job_id") or "",
+        "project_name": state.get("project_name") or "",
+    }
+
+
+async def projects_reconstruct(request: Request):
+    from memory import open_store
+    from artifacts import append_conversation, load_state, record_approval, record_mesh, select_draft
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    payload = await request.json()
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        state = load_state(job_id)
+        if state.get("review") not in {"awaiting_approval", "approved", "awaiting_mesh", "done"}:
+            return JSONResponse({"error": "Approve a Flux draft before reconstructing the mesh"}, 422)
+        key = str(state.get("pipeline_id") or "")
+        if not key:
+            return JSONResponse({"error": "No Flux draft is ready to reconstruct"}, 422)
+        try:
+            select_draft(job_id, payload.get("image") or state.get("draft_image") or "")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 422)
+        state = load_state(job_id)
+        if not state.get("draft_chosen") or not state.get("draft_image"):
+            return JSONResponse({"error": "Select a Flux image before reconstructing the mesh"}, 422)
+        append_conversation(job_id, "user", "Approve the selected Flux draft and reconstruct the 3D mesh.", channel="pipeline")
+        try:
+            record_approval(job_id)
+            from artifacts import set_mesh_detail
+            if payload.get("resolution") is not None:
+                set_mesh_detail(job_id, payload.get("resolution"))
+                state = load_state(job_id)
+            spec = pipeline_form(payload, {**state, "job_id": job_id, "project_name": (open_store().get_job(job_id) or {}).get("title") or ""})
+            spec["image"] = state.get("draft_image")
+            pipeline_request(f"/jobs/{key}/approve", spec, timeout=15)
+            report = await wait_for_pipeline_job(key, {"awaiting_mesh"})
+            if report.get("state") != "awaiting_mesh":
+                raise RuntimeError(report.get("error") or "3D reconstruction failed")
+            recon = (((report.get("report") or {}).get("stages") or {}).get("recon") or {})
+            record_mesh(job_id, recon.get("file"))
+        except Exception as exc:
+            from artifacts import save_state
+            save_state(job_id, review="awaiting_approval")
+            append_conversation(job_id, "agent", str(exc)[:800], channel="pipeline")
+            return JSONResponse({"error": str(exc)[:800]}, 503)
+        reply = "Reconstructed the mesh from the approved Flux image. Inspect it in the model viewer, then continue to PartCrafter."
+        append_conversation(job_id, "agent", reply, channel="pipeline")
+        result = project_payload(open_store().get_job(job_id))
+        result.update({
+            "stage": "await_review",
+            "route": "text-image-3d",
+            "reply": reply,
+            "review": True,
+            "pipeline": {"id": key, **report},
+            "job_id": job_id,
+        })
+        return JSONResponse(result)
+
+
+async def projects_parts(request: Request):
+    from memory import open_store
+    from artifacts import append_conversation, load_state, record_mesh_approval, record_parts
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    payload = await request.json()
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        state = load_state(job_id)
+        if state.get("review") not in {"awaiting_mesh", "done"} or not state.get("mesh_file"):
+            return JSONResponse({"error": "Review the reconstructed mesh before PartCrafter"}, 422)
+        key = str(state.get("pipeline_id") or "")
+        if not key:
+            return JSONResponse({"error": "No reconstructed mesh is ready for PartCrafter"}, 422)
+        append_conversation(job_id, "user", "Approve the reconstructed mesh and continue to PartCrafter.", channel="pipeline")
+        try:
+            record_mesh_approval(job_id)
+            from artifacts import set_mesh_detail
+            if payload.get("resolution") is not None:
+                set_mesh_detail(job_id, payload.get("resolution"))
+                state = load_state(job_id)
+            spec = pipeline_form(payload, {**state, "job_id": job_id, "project_name": (open_store().get_job(job_id) or {}).get("title") or ""})
+            pipeline_request(f"/jobs/{key}/parts", spec, timeout=15)
+            report = await wait_for_pipeline_job(key, {"done"})
+            if report.get("state") != "done":
+                raise RuntimeError(report.get("error") or "PartCrafter failed")
+            files = []
+            stages = ((report.get("report") or {}).get("stages") or {})
+            for stage in stages.values():
+                if isinstance(stage, dict):
+                    if stage.get("file"):
+                        files.append(str(stage["file"]))
+                    if stage.get("assembled"):
+                        files.append(str(stage["assembled"]))
+                    files.extend(str(item) for item in stage.get("files") or [])
+            record_parts(job_id, [path for path in files if str(path).endswith(".stl")])
+            from artifacts import save_state
+            save_state(job_id, review="done")
+        except Exception as exc:
+            from artifacts import save_state
+            save_state(job_id, review="awaiting_mesh", mesh_approved=False)
+            append_conversation(job_id, "agent", str(exc)[:800], channel="pipeline")
+            return JSONResponse({"error": str(exc)[:800]}, 503)
+        reply = "3D assets created, move to Agentic CAD for further refinement"
+        from graph import first_joint_draft
+        await first_joint_draft(job_id)
+        append_conversation(job_id, "agent", reply, channel="pipeline")
+        result = project_payload(open_store().get_job(job_id))
+        result.update({
+            "stage": "done",
+            "route": "text-image-3d",
+            "reply": reply,
+            "review": False,
+            "pipeline": {"id": key, **report},
+            "job_id": job_id,
+            "files": files,
         })
         return JSONResponse(result)
 
@@ -576,7 +754,8 @@ async def outputs_index(request: Request):
         return JSONResponse({"error": "Unknown project"}, 404)
     files = list_downloads(job_id) if job_id else []
     zip_url = f"/download.zip?job_id={job_id}" if job_id else ""
-    output_dir = f"outputs/{job_id}" if job_id else ""
+    from artifacts import load_state
+    output_dir = ((load_state(job_id) or {}).get("output_dir") if job_id else "") or (f"outputs/{job_id}" if job_id else "")
     return JSONResponse({"files": files, "zip": zip_url, "job_id": job_id, "output_dir": output_dir})
 
 
@@ -587,7 +766,7 @@ async def download_file(request: Request):
         return JSONResponse({"error": str(exc)}, 400)
     except FileNotFoundError:
         return JSONResponse({"error": "Missing file"}, 404)
-    return FileResponse(target, filename=target.name)
+    return FileResponse(target, filename=target.name, headers={"Cache-Control": "no-store"})
 
 
 async def download_zip(request: Request):
@@ -597,6 +776,7 @@ async def download_zip(request: Request):
     if not job_id:
         return JSONResponse({"error": "Select a project before downloading outputs"}, 422)
     from memory import open_store
+    from artifacts import load_state
     if not open_store().get_job(job_id):
         return JSONResponse({"error": "Unknown project"}, 404)
     buffer = io.BytesIO()
@@ -606,7 +786,7 @@ async def download_zip(request: Request):
     return Response(
         buffer.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=u1-{job_id}-outputs.zip"},
+        headers={"Content-Disposition": f"attachment; filename={((load_state(job_id) or {}).get('project_slug') or job_id)}-outputs.zip"},
     )
 
 
@@ -707,7 +887,104 @@ async def pipeline_image(request: Request):
     return JSONResponse(data, code)
 
 
+async def joints_script(_request):
+    text = (HERE / "joints.js").read_text(encoding="utf-8")
+    return Response(text, media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+
+async def joints_catalog(_request):
+    import joint_plan
+    return JSONResponse(joint_plan.catalog())
+
+
+async def joint_icon(request: Request):
+    import joint_plan  # noqa: F401  (adds the project root to sys.path)
+    from joint_icons import ICONS, icon_svg
+    kind = request.path_params["kind"]
+    if kind not in ICONS:
+        return JSONResponse({"error": "Unknown joint"}, 404)
+    return Response(icon_svg(kind), media_type="image/svg+xml", headers={"Cache-Control": "max-age=3600"})
+
+
+async def project_joints(request: Request):
+    from memory import open_store
+    import joint_plan
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    return JSONResponse({"plan": joint_plan.load_plan(job_id), "parts": len(joint_plan.source_parts(job_id)),
+                         "pending": joint_plan.needs_parts_draft(job_id)})
+
+
+async def project_joints_action(request: Request):
+    from memory import open_store
+    from artifacts import append_conversation, design_request_allowed
+    import joint_plan
+    job_id, action = request.path_params["id"], request.path_params["action"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    if not design_request_allowed(job_id):
+        return JSONResponse({"error": "Switch to Agentic CAD or finish the image pipeline before planning joints"}, 422)
+    payload = await request.json()
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        try:
+            if action == "draft":
+                plan = await asyncio.to_thread(joint_plan.create_draft, job_id, payload.get("description") or "",
+                                               payload.get("family") or "auto", payload.get("source") or "auto",
+                                               payload.get("model") or "")
+                message = joint_plan.draft_message(plan)
+                append_conversation(job_id, "agent", message, channel="cad")
+                return JSONResponse({"plan": plan, "message": message})
+            if action == "guide":
+                from agent import complete_json
+                text = str(payload.get("text") or "")
+                plan, changes, unparsed = await asyncio.to_thread(joint_plan.guide, job_id, text, payload.get("focus") or "", complete_json)
+                message = "\n".join(changes) or "I couldn't match that to the draft."
+                if unparsed:
+                    message += "\nNot applied: " + "; ".join(unparsed) + "\nName a joint or object and a direction, such as \"add a hinge on the north end of " + plan["objects"][0]["name"] + "\"."
+                append_conversation(job_id, "user", text, channel="cad")
+                append_conversation(job_id, "agent", message, channel="cad")
+                return JSONResponse({"plan": plan, "changes": changes, "message": message})
+            if action == "edit":
+                plan, changes = await asyncio.to_thread(joint_plan.edit_plan, job_id, payload)
+                return JSONResponse({"plan": plan, "changes": changes, "message": "\n".join(changes)})
+            if action == "pin":
+                plan, changes, entry = await asyncio.to_thread(joint_plan.add_pin, job_id, payload)
+                append_conversation(job_id, "user", changes[0], channel="cad")
+                return JSONResponse({"plan": plan, "changes": changes, "pin": entry, "message": changes[0]})
+            if action == "auto":
+                plan = await asyncio.to_thread(joint_plan.draft_for_parts, job_id) or joint_plan.load_plan(job_id)
+                return JSONResponse({"plan": plan, "message": joint_plan.draft_message(plan) if plan else ""})
+            if action == "pins":
+                plan, changes, entries = await asyncio.to_thread(joint_plan.apply_pins, job_id, payload.get("pins") or [])
+                append_conversation(job_id, "user", " ".join(changes), channel="cad")
+                notes = [e for e in entries if e["kind"] == "note"]
+                return JSONResponse({"plan": plan, "changes": changes, "pins": entries, "notes": notes,
+                                     "message": f"Applied {len(entries)} pin{'s' if len(entries) != 1 else ''} in one pass."})
+            if action == "build":
+                result = await asyncio.to_thread(joint_plan.build, job_id, payload.get("objects") or payload.get("object") or "")
+                result["message"] = "\n".join([f"Built {len(result['files'])} object file(s) with prototype joints. Print a fit coupon first.", *result["notes"]])
+                append_conversation(job_id, "agent", result["message"], channel="cad")
+                return JSONResponse(result)
+            if action == "sample":
+                path = await asyncio.to_thread(joint_plan.coupon, job_id, payload.get("joint") or "", payload.get("size_mm"))
+                return JSONResponse({"path": path})
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)[:400]}, 422)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:600]}, 503)
+    return JSONResponse({"error": "Unknown joint action"}, 404)
+
+
 app = Starlette(routes=[
+    Route("/joints.js", joints_script),
+    Route("/joints/{kind}.svg", joint_icon),
+    Route("/api/joints", joints_catalog),
+    Route("/api/projects/{id}/joints", project_joints),
+    Route("/api/projects/{id}/joints/{action}", project_joints_action, methods=["POST"]),
     Route("/", home),
     Route("/markup.js", markup_script),
     Route("/api/models", models_index),
@@ -726,9 +1003,12 @@ app = Starlette(routes=[
     Route("/api/projects/{id}/pipeline", projects_pipeline, methods=["POST"]),
     Route("/api/projects/{id}/recon", projects_recon, methods=["POST"]),
     Route("/api/projects/{id}/draft-count", projects_draft_count, methods=["POST"]),
+    Route("/api/projects/{id}/mesh-detail", projects_mesh_detail, methods=["POST"]),
     Route("/api/projects/{id}/handoff", projects_handoff, methods=["POST"]),
     Route("/api/projects/{id}/draft", projects_select_draft, methods=["POST"]),
     Route("/api/projects/{id}/simple-redraft", projects_simple_redraft, methods=["POST"]),
+    Route("/api/projects/{id}/reconstruct", projects_reconstruct, methods=["POST"]),
+    Route("/api/projects/{id}/parts", projects_parts, methods=["POST"]),
     Route("/api/projects/{id}/lora", projects_lora, methods=["POST"]),
     Route("/api/loras", loras_index),
     Route("/api/loras", loras_upload, methods=["POST"]),

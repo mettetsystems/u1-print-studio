@@ -14,7 +14,7 @@ if [[ "${U1_DEV:-}" == "1" ]]; then
   export U1_DEV=1
   export U1_IMAGE_SIZE="${U1_IMAGE_SIZE:-512}"
   export U1_DRAFT_COUNT="${U1_DRAFT_COUNT:-3}"
-  export U1_LLAMA_CTX="${U1_LLAMA_CTX:-4096}"
+  export U1_LLAMA_CTX="${U1_LLAMA_CTX:-8192}"
   echo "Developer mode: Qwen2.5-7B-Instruct, 512 px Flux drafts, 3 images per draft"
 fi
 

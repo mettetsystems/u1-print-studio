@@ -112,7 +112,13 @@ class Tests(unittest.TestCase):
         self.assertIn("Choose project", html)
         self.assertIn("pipelinePickHeader", html)
         self.assertIn("Pull parts into Agentic CAD", html)
-        self.assertIn("Approve selected image and continue to 3D", html)
+        self.assertIn("Approve selected image and generate 3D", html)
+        self.assertIn("Continue to PartCrafter", html)
+        self.assertIn('id="pipeParts" type="number" min="1" max="16" value="9"', html)
+        self.assertIn("U1 bed 270 × 270 mm", html)
+        self.assertIn("model centered", html)
+        self.assertIn("/reconstruct", app)
+        self.assertIn("/parts", app)
         self.assertIn("Simple redraft", html)
         self.assertIn("Full redraft", html)
         self.assertIn("/simple-redraft", app)
@@ -123,6 +129,10 @@ class Tests(unittest.TestCase):
         self.assertIn("Draft count", html)
         self.assertIn("draftCount", html)
         self.assertIn("/draft-count", app)
+        self.assertIn("/mesh-detail", app)
+        self.assertIn(">512</option>", html)
+        self.assertIn("generate 3D again", html)
+        self.assertIn("3D assets created, move to Agentic CAD for further refinement", html)
         self.assertIn("Flux LoRA", html)
         self.assertIn("Design request", html)
         self.assertIn("refine a part from the Image", html)
@@ -130,8 +140,11 @@ class Tests(unittest.TestCase):
         self.assertIn("/api/loras", app)
         self.assertIn("/lora", app)
         self.assertIn("TRELLIS.2-4B", html)
-        self.assertIn("pipelineStatusCard", html)
-        self.assertIn("pipelinePane", html)
+        self.assertIn("pipelineStatus", html)
+        self.assertIn('id="explode"', html)
+        self.assertNotIn("pipeJoint", html)
+        for marker in ("cadWorkspace", "imageWorkspace", "pipelineTabs", "cadTabs", 'data-step="4"'):
+            self.assertIn(marker, html)
         self.assertIn("conversationLog", html)
         self.assertIn("GPU coordinator", skill)
         self.assertTrue((ROOT / "gpu_coord.py").is_file())
@@ -151,6 +164,9 @@ class Tests(unittest.TestCase):
         self.assertIn("projectRel", html)
         self.assertIn("/api/progress", app)
         self.assertIn("callback_on_step_end", (ROOT / "image_service.py").read_text(encoding="utf-8"))
+        self.assertIn("live_progress", (ROOT / "image_service.py").read_text(encoding="utf-8"))
+        self.assertIn("setInterval(refreshProgress, 1000)", html)
+        self.assertIn("data.detail", html)
 
     def test_inspect_and_adjust_stl(self):
         import trimesh
@@ -357,16 +373,17 @@ class Tests(unittest.TestCase):
                 store = MemoryStore(root / "data" / "u1-memory.sqlite")
                 job_id = store.create_job("owl")
                 folder = ensure_project_outputs(job_id)
-                self.assertEqual(folder, root / "outputs" / job_id)
+                self.assertEqual(folder, root / "outputs" / "owl")
                 draft = folder / "draft.png"
                 draft.write_bytes(b"png")
                 record_draft(job_id, "pipe1", draft, "owl draft")
                 from memory import project_file
-                host_path = "/home/ojoseph/u1-print-studio/outputs/" + job_id + "/draft.png"
-                self.assertEqual(project_file(host_path), f"outputs/{job_id}/draft.png")
-                self.assertEqual(project_file("/app/outputs/" + job_id + "/draft.png"), f"outputs/{job_id}/draft.png")
+                host_path = "/home/ojoseph/u1-print-studio/outputs/owl/draft.png"
+                self.assertEqual(project_file(host_path), "outputs/owl/draft.png")
+                self.assertEqual(project_file("/app/outputs/owl/draft.png"), "outputs/owl/draft.png")
                 listed = [item["path"] for item in list_downloads(job_id)]
-                self.assertIn(f"outputs/{job_id}/draft.png", listed)
+                self.assertIn("outputs/owl/draft.png", listed)
+                self.assertNotIn(".project", "".join(listed))
                 self.assertNotIn("outputs/other-project.stl", listed)
                 self.assertEqual(list_downloads(), [])
                 store.write(job_id, "file", "outputs/other-project.stl", "outputs/other-project.stl", exact=True)
@@ -380,7 +397,10 @@ class Tests(unittest.TestCase):
             self.skipTest("LangGraph is installed in the pod image")
         self.assertTrue(pipeline_busy({"state": "queued"}))
         self.assertTrue(pipeline_busy({"state": "drafting"}))
+        self.assertTrue(pipeline_busy({"state": "reconstructing"}))
+        self.assertTrue(pipeline_busy({"state": "crafting"}))
         self.assertFalse(pipeline_busy({"state": "awaiting_approval"}))
+        self.assertFalse(pipeline_busy({"state": "awaiting_mesh"}))
         self.assertFalse(pipeline_busy({"state": "failed"}))
 
     def test_discover_records_local_only(self):

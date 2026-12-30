@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from mcp_runtime import ROOT, outputs, rel, safe_path
+from mcp_runtime import ROOT, current_job_id, outputs, rel, safe_path
 
 CAD_PYTHON = Path(sys.executable)
 server = FastMCP("u1-workspace")
@@ -48,6 +48,8 @@ def write_file(path: str, text: str) -> dict:
     target = safe_path(path, write=True)
     if target.exists() and "outputs" not in target.relative_to(ROOT).parts:
         raise ValueError("Refusing to overwrite a source file outside outputs/")
+    if target.suffix.lower() in {".stl", ".3mf", ".glb", ".step", ".stp", ".blend", ".fcstd", ".png", ".jpg"}:
+        raise ValueError("write_file only writes text. Use a modeling tool to create or change this kind of file.")
     target.write_text(text, encoding="utf-8")
     return {"path": rel(target), "bytes": target.stat().st_size}
 
@@ -70,6 +72,8 @@ def inspect_stl(path: str) -> dict:
     from inspect_stl import inspect_file
     report = inspect_file(source)
     report["path"] = rel(source)
+    from joint_catalog import object_frame
+    report["frame"] = object_frame(report["bounds_mm"]["min"], report["bounds_mm"]["max"])
     return report
 
 
@@ -83,6 +87,8 @@ def adjust_stl(path: str, out: str = "outputs/adjusted.stl", scale: float = 1.0,
     dest = safe_path(out, write=True, suffixes={".stl"})
     if "outputs" not in dest.relative_to(ROOT).parts:
         raise ValueError("Write adjusted STLs under outputs/")
+    if dest.exists() and dest.parent.name == "joints":
+        raise ValueError("That joint draft file already exists. Choose a new output name.")
     sys.path.insert(0, str(ROOT))
     from inspect_stl import adjust_file
     report = adjust_file(
@@ -123,6 +129,88 @@ def split_joint(stl: str, kind: str, x: float, y: float, z: float,
     _run([str(CAD_PYTHON), str(ROOT / "joints.py"), str(source), kind,
           str(x), str(y), str(z), "--clearance", str(clearance), "--out", str(dest)])
     return {"out": rel(dest), "parts": sorted(rel(p) for p in dest.glob("*.stl"))}
+
+
+def _joints():
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import joint_plan
+    return joint_plan
+
+
+def _job():
+    job = current_job_id()
+    if not job:
+        raise ValueError("Joint drafts belong to a project")
+    return job
+
+
+@server.tool()
+def list_joints(group: str = "") -> dict:
+    """List the joint types that can be added. Optional group: Ball, Hinge, Swivel, Mechanical, Flex, Fixed."""
+    _joints()
+    from joint_catalog import JOINTS, ORIENTATION_TEXT
+    rows = [{k: j[k] for k in ("id", "name", "group", "motion", "uses")} for j in JOINTS
+            if not group or j["group"].lower() == group.lower()]
+    return {"joints": rows, "orientation": ORIENTATION_TEXT}
+
+
+@server.tool()
+def locate_on_object(stl: str, direction: str = "", vertical: int = 0) -> dict:
+    """Convert a cardinal direction (north, east, south, west, northeast...) and/or vertical angle
+    (90 = up toward the top camera, 180 = down away from it) into STL coordinates on that object."""
+    source = safe_path(stl, suffixes={".stl"})
+    _joints()
+    from joint_build import load, surface_anchor
+    from joint_catalog import describe_placement, direction_vector
+    mesh = load(source)
+    point = surface_anchor(mesh, direction, vertical or None)
+    return {"stl": rel(source), "placement": describe_placement(direction, vertical or None),
+            "point_mm": [round(float(v), 2) for v in point],
+            "direction_xyz": list(direction_vector(direction, vertical or None))}
+
+
+@server.tool()
+def add_joint(stl: str, joint: str, direction: str = "", vertical: int = 0, size_mm: float = 0,
+              clearance: float = 0.25) -> dict:
+    """Add a catalog joint to one end of an STL. direction is north/east/south/west or a diagonal;
+    vertical is 90 (up toward camera) or 180 (down). size_mm 0 picks a size. Writes new files."""
+    source = safe_path(stl, suffixes={".stl"})
+    _joints()
+    from joint_build import add_to_file, slug
+    from joint_catalog import resolve_joint
+    kind = resolve_joint(joint)
+    n = 1
+    while (outputs() / f"{slug(source.stem)}-{kind}-{n:02d}.stl").exists():
+        n += 1
+    out = rel(outputs() / f"{slug(source.stem)}-{kind}-{n:02d}.stl")
+    dest = safe_path(out, write=True, suffixes={".stl"})
+    if "outputs" not in dest.relative_to(ROOT).parts or dest.exists():
+        raise ValueError("Write the jointed object to a new file under outputs/")
+    report = add_to_file(source, dest, kind, direction, vertical or None, size_mm or None, clearance)
+    report["path"] = rel(report["path"])
+    report["files"] = [rel(p) for p in report["files"]]
+    return report
+
+
+@server.tool()
+def joint_draft(action: str = "show", text: str = "", family: str = "auto") -> dict:
+    """Work with this project's joint draft. action: show, create (text describes the figure; family is
+    auto, humanoid, mechanical or animorphic), guide (text is the user's change) or build (text may name one object)."""
+    jp = _joints()
+    from joint_catalog import plan_summary
+    job = _job()
+    if action == "create":
+        plan = jp.create_draft(job, text, family)
+        return {"plan": plan_summary(plan), "path": plan.get("preview", "")}
+    if action == "guide":
+        plan, changes, unparsed = jp.guide(job, text)
+        return {"changes": changes, "not_understood": unparsed, "path": plan.get("preview", "")}
+    if action == "build":
+        result = jp.build(job, text)
+        return {"files": result["files"], "notes": result["notes"]}
+    plan = jp.load_plan(job)
+    return {"plan": plan_summary(plan) if plan else "No joint draft yet. Use action create."}
 
 
 @server.tool()

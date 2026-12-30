@@ -37,20 +37,39 @@ def project_output_rel(job_id):
     key = safe_text(job_id, 80)
     if not key or not JOB_ID_RE.match(key):
         raise ValueError("Invalid project id")
-    return f"outputs/{key}"
+    state_path = job_dir(job_id) / "state.json"
+    if state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            rel = str(state.get("output_dir") or "").strip()
+            if rel.startswith("outputs/") and ".." not in Path(rel).parts and rel != f"outputs/{key}":
+                return rel
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+    job = open_store().get_job(job_id) or {}
+    from asset_names import allocate_project_slug
+    slug = allocate_project_slug(job.get("title") or key, key)
+    return f"outputs/{slug}"
 
 
 def ensure_project_outputs(job_id):
-    rel = project_output_rel(job_id)
-    path = project_root() / rel
-    path.mkdir(parents=True, exist_ok=True)
-    save_state(job_id, output_dir=rel)
+    from asset_names import project_folder
+    job = open_store().get_job(job_id) or {}
+    path = project_folder(job_id, job.get("title") or job_id)
+    rel = f"outputs/{path.name}"
+    save_state(job_id, output_dir=rel, project_slug=path.name)
     return path
+
+
+def pipeline_identity(job_id):
+    job = open_store().get_job(job_id) or {}
+    return {"job_id": job_id, "project_name": job.get("title") or ""}
 
 
 def project_recorded_files(job_id):
     state = load_state(job_id)
     prefix = project_output_rel(job_id) + "/"
+    legacy = f"outputs/{safe_text(job_id, 80)}/"
     pipeline_id = str(state.get("pipeline_id") or "").strip()
     found = []
 
@@ -66,7 +85,7 @@ def project_recorded_files(job_id):
             rel = project_file(row.get("value") or row.get("key") or "")
             if not rel:
                 continue
-            if rel.startswith(prefix) or (pipeline_id and rel.startswith(f"outputs/{pipeline_id}/")):
+            if rel.startswith(prefix) or rel.startswith(legacy) or (pipeline_id and rel.startswith(f"outputs/{pipeline_id}/")):
                 add(rel)
     except Exception:
         pass
@@ -241,6 +260,23 @@ def record_approval(job_id):
     return save_state(job_id, review="approved", approved=True)
 
 
+def record_mesh(job_id, mesh_path):
+    rel = project_file(mesh_path)
+    if not rel:
+        raise ValueError("Reconstructed mesh must stay under inputs/ or outputs/")
+    store = open_store()
+    store.write(job_id, "file", rel, rel, exact=True)
+    store.write(job_id, "decision", "review_state", "awaiting_mesh", exact=True)
+    store.write(job_id, "file", "recon_mesh", rel, exact=True)
+    return save_state(job_id, review="awaiting_mesh", mesh_file=rel, mesh_approved=False)
+
+
+def record_mesh_approval(job_id):
+    store = open_store()
+    store.write(job_id, "decision", "review_state", "mesh_approved", exact=True)
+    return save_state(job_id, review="mesh_approved", mesh_approved=True)
+
+
 def set_lora(job_id, name="", scale=1.0, trigger=""):
     import sys
     root = project_root()
@@ -253,6 +289,18 @@ def set_lora(job_id, name="", scale=1.0, trigger=""):
     store = open_store()
     store.write(job_id, "decision", "flux_lora", clean or "none", exact=True)
     return save_state(job_id, lora=clean, lora_scale=weight, lora_trigger=cue)
+
+
+def set_mesh_detail(job_id, detail=384):
+    import sys
+    root = project_root()
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from u1_dev import clamp_mesh_detail
+    value = clamp_mesh_detail(detail)
+    store = open_store()
+    store.write(job_id, "decision", "mesh_detail", str(value), exact=True)
+    return save_state(job_id, mesh_detail=value)
 
 
 def set_draft_count(job_id, count=3):
@@ -298,7 +346,7 @@ def record_parts(job_id, files):
     for path in clean:
         if path not in existing:
             existing.append(path)
-    return save_state(job_id, parts=existing)
+    return save_state(job_id, parts=existing, review="done")
 
 
 def design_request_allowed(job_id):
@@ -332,11 +380,23 @@ def context_packet(job_id, query=""):
         f"Pipeline job: {state.get('pipeline_id') or 'none'}",
         f"Selected pipeline: {state.get('pipeline_choice') or 'unset'}",
         f"Draft count: {state.get('draft_count') if state.get('draft_count') is not None else 3}",
+        f"Mesh detail: {state.get('mesh_detail') if state.get('mesh_detail') is not None else 384}",
         f"Flux LoRA: {state.get('lora') or 'none'}",
         f"LoRA strength: {state.get('lora_scale') if state.get('lora') else 'n/a'}",
         f"LoRA trigger: {state.get('lora_trigger') or 'none'}",
         f"Approved: {'yes' if state.get('approved') else 'no'}",
+        f"Reconstructed mesh: {state.get('mesh_file') or 'none'}",
+        f"Mesh approved: {'yes' if state.get('mesh_approved') else 'no'}",
     ]
+    if state.get("output_dir"):
+        lines.append(f"Output folder: {state['output_dir']}")
+    try:
+        from joint_plan import context as joint_context
+        joints = joint_context(job_id)
+        if joints:
+            lines.append(joints)
+    except Exception:
+        pass
     parts = project_parts(job_id)
     if parts:
         lines.append("Parts:")

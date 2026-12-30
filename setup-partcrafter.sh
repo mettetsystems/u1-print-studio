@@ -18,9 +18,10 @@ if [[ ! -d vendor/PartCrafter ]]; then
   git clone https://github.com/wgsxm/PartCrafter.git vendor/PartCrafter
 fi
 python -m pip install \
-  'numpy<2' scikit-learn diffusers transformers einops huggingface_hub \
+  'numpy<2' scikit-learn 'diffusers==0.35.2' transformers einops huggingface_hub \
   opencv-python trimesh omegaconf scikit-image peft jaxtyping typeguard \
-  matplotlib imageio-ffmpeg pyrender colormaps accelerate pillow
+  matplotlib imageio-ffmpeg pyrender colormaps accelerate pillow tqdm
+python -m pip install torch-cluster -f https://data.pyg.org/whl/torch-2.7.1+cu128.html
 python - <<'PY'
 from huggingface_hub import snapshot_download
 snapshot_download("wgsxm/PartCrafter", local_dir="models/PartCrafter")

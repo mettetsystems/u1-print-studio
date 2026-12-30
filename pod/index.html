@@ -4,178 +4,183 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 local skill</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f3f4ef;color:#173330;font:14px system-ui}
-header,main{max-width:1280px;margin:auto;padding:10px 14px}
-#modelView{display:block;width:100%;height:240px;border-radius:10px;background:#123632;touch-action:none}
-#markupList,#downloads,#inventory,#conversationLog{max-height:140px;overflow:auto}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#f3f4ef;color:#173330;font:14px system-ui}
+header,main,#statusbar{max-width:1320px;margin:auto;padding:8px 14px}
 header{display:flex;gap:8px;align-items:center;border-bottom:1px solid #cad3cb;flex-wrap:wrap}
-#headerProject,#headerPipeline{min-width:180px;max-width:280px}
-#projectNameHeader{width:180px;margin-top:0}
-#newProjectHeader{width:auto;margin-top:0;padding:7px 12px}
-#headerProject{margin-left:auto}
-header span{margin-left:0}
-header b{font-size:16px}header span{background:#cef577;padding:4px 8px;border-radius:8px;font-weight:bold}
-section{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-article,form{border:1px solid #d7dfd8;padding:10px 12px;border-radius:12px;background:white;min-width:0}
-article{background:#123632;color:#eef4ed}article a{color:#d1ff80}
-#pipelinePane{align-items:start}
-#chat[hidden]{display:none}
-section:has(#chat[hidden]){grid-template-columns:1fr}
-#pipelineStatusCard{padding:10px 12px}
-#pipelineStatus{margin:6px 0 0;font-size:12px;line-height:1.3}
-p{margin:6px 0}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,monospace;margin:6px 0}
-textarea,input,select,button{display:block;width:100%;font:inherit;border-radius:8px;padding:7px 8px;margin-top:4px}
-textarea{min-height:64px;border:1px solid #ccd7d0}
-button{background:#cef577;border:0;font-weight:bold;cursor:pointer}
-.pair{display:flex;gap:8px}.pair>*{flex:1}
-#reply,#pipelineOut{min-height:0;max-height:90px;overflow:auto}
-#workProgress{margin-top:8px}
-#workProgress[hidden]{display:none}
-#workProgressLabel{display:block;font-size:12px;margin-bottom:4px}
-.meter{height:8px;background:#d7dfd8;border-radius:8px;overflow:hidden}
+header b{font-size:16px}
+header input,header select,header button{width:auto;margin:0;padding:6px 8px}
+#projectPickHeader{max-width:220px}#projectNameHeader{width:150px}
+#mode{background:#cef577;padding:4px 8px;border-radius:8px;font-weight:bold;font-size:12px;margin-left:auto}
+#pipelineTabs{display:flex;background:#dfe5dd;border-radius:10px;padding:3px;gap:3px}
+#pipelineTabs button{background:transparent;color:#173330;padding:6px 14px}
+#pipelineTabs button.on{background:#173330;color:#fff}
+#legacyPicks{display:none}
+#statusbar{display:flex;gap:12px;align-items:center;padding-bottom:0;font-size:12px;color:#4a625d}
+#statusbar pre{margin:0;font:inherit}
+#projectInfo{white-space:nowrap}
+#pipelineStatus{flex:1;text-align:right;white-space:pre-line}
+#workProgress{flex:1}
+#workProgressLabel{display:block;font-size:12px;margin-bottom:3px;color:#173330}
+.meter{height:6px;background:#d7dfd8;border-radius:8px;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:#7cb342;transition:width .2s}
 .meter.indeterminate i{width:35%;animation:slide 1.2s linear infinite}
 @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(280%)}}
-#draftGallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-top:6px}
-#draftGallery button{padding:4px;background:#fff;border:2px solid #d7dfd8}
-#draftGallery button.selected{border-color:#173330}
-#draftGallery img{margin:0}
+.workspace{display:grid;grid-template-columns:minmax(340px,5fr) 7fr;gap:10px;align-items:start}
+#imageBody{grid-template-columns:minmax(320px,4fr) 8fr}
+.col{display:grid;gap:10px;min-width:0}
+.card,article,form{border:1px solid #d7dfd8;padding:10px 12px;border-radius:12px;background:white;min-width:0}
+.card form{border:0;padding:0;border-radius:0}
+article{background:#123632;color:#eef4ed}article a,.card a{color:#d1ff80}.card a{color:#2f6b3a}
+h2{font-size:15px;margin:0 0 6px}
+p{margin:6px 0}
+.hint,#draftHint,#designHint,#reconInfo,#jointSummary,#downloadHint{font-size:13px;color:#4a625d}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px ui-monospace,monospace;margin:6px 0}
+pre:empty{display:none}
+textarea,input,select,button{display:block;width:100%;font:inherit;border-radius:8px;padding:6px 8px;margin-top:4px}
+label{display:block;margin-top:6px;font-size:13px}
+textarea{min-height:60px;border:1px solid #ccd7d0;resize:vertical}
+button{background:#cef577;border:0;font-weight:bold;cursor:pointer;color:#173330}
+button:disabled{opacity:.5;cursor:default}
+button.quiet{background:#e8ece6}
+.pair{display:flex;gap:8px}.pair>*{flex:1;min-width:0}
+.tabs{display:flex;gap:4px;flex-wrap:wrap}
+.tabs button{width:auto;flex:1;margin:0;background:#e3e8e1;padding:7px 8px}
+.tabs button.on{background:#173330;color:#fff}
+#steps{counter-reset:step;margin-bottom:10px}
+#steps button{counter-increment:step}
+#steps button::before{content:counter(step);margin-right:6px;opacity:.7}
+#steps button.done:not(.on){background:#e4f3c8}
+#steps button.done::after{content:" ✓"}
+#modelView{display:block;width:100%;height:min(62vh,560px);min-height:340px;border-radius:10px;background:#123632;touch-action:none}
+#viewerBar{display:flex;gap:8px;align-items:center}
+#viewerBar select{flex:1;min-width:0;margin:0}
+#conversationLog{height:260px;overflow:auto;background:#f5f7f3;border-radius:8px;padding:8px;margin:0 0 6px}
+#imageWorkspace #conversationLog{height:150px}
+#markupList,#inventory,#stlReport,#chatPrompt,#imagePrompt{max-height:140px;overflow:auto}
+#downloads{max-height:420px;overflow:auto}
+#reply,#pipelineOut{max-height:110px;overflow:auto}
+#draftGallery{display:grid;grid-template-columns:repeat(auto-fit,96px);justify-content:center;gap:6px;margin-top:8px}
+#draftGallery button{padding:3px;margin:0;background:#fff;border:3px solid #d7dfd8}
+#draftGallery button.selected{border-color:#5c9a1e}
+#draftGallery img{margin:0;display:block;width:100%}
 img{max-width:100%;border-radius:8px;margin-top:6px}
-#pipelineImage{max-height:220px;object-fit:contain}
-details{margin-top:6px}
-#projectPick,#pipelinePick{display:none}
-label[for=projectPick],label[for=pipelinePick]{display:none}
-@media(max-width:740px){section{grid-template-columns:1fr}main,header{padding:8px}#headerProject{margin-left:0}}
+#pipelineImage{display:block;margin:auto;max-height:min(55vh,500px);object-fit:contain}
+#imageEmpty{display:grid;place-items:center;min-height:300px;color:#6b807b;background:#f5f7f3;border-radius:10px;text-align:center;padding:20px}
+#draftHint.finished{background:#e4f3c8;color:#173330;font-weight:bold;padding:8px 10px;border-radius:8px}
+.partList{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-height:120px;overflow:auto}
+.partList button{width:auto;margin:0;padding:3px 9px;font-size:12px;background:#e8ece6}
+.partList button.on{background:#173330;color:#fff}
+details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
+#jointPane[hidden],#jointWork[hidden],#pinBox[hidden],#pinMode[hidden]{display:none}
+#viewWrap{position:relative}
+.pinLayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#modelView.pinning{cursor:crosshair}
+#pinMode.on{background:#ffb020}
+#pinBox{background:#fff;color:#173330;border-radius:10px;padding:8px 10px;margin-top:6px}
+#pinBox select,#pinBox input,#pinBox textarea{margin-top:2px;padding:5px 6px}
+#pinBox textarea{min-height:44px}
+#pinList,#pinQueue{max-height:150px;overflow:auto;font-size:12px}
+.pinItem.queued b{background:#d6336c}.pinItem.queued.on{background:#fff3e0}.pinItem.queued.on b{background:#ff8c00}.pinItem.note b{background:#3b5bdb}.pinItem.queued{cursor:pointer}
+#explodeBar{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-top:6px;font-size:12px}
+#explodeBar label{display:flex;align-items:center;gap:6px;margin:0;font-size:12px}
+#explode{width:160px;margin:0;padding:0}#explodeLabels{width:auto;margin:0}
+#explodeLegend{display:flex;flex-wrap:wrap;gap:4px 10px}
+#explodeLegend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}
+#jointSplit{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;margin:4px 0}
+#jointSplit button{width:auto;margin:0;padding:2px 8px;font-size:12px;background:#e8ece6}
+.pinItem{display:flex;gap:6px;align-items:center;padding:3px 0;border-top:1px solid #edf0ec}
+.pinItem b{flex:none;width:20px;height:20px;border-radius:50%;background:#ff4d4d;color:#fff;text-align:center;line-height:20px}
+.pinItem span{flex:1}.pinItem button{width:auto;margin:0;padding:2px 8px;background:#e8ece6;font-size:12px}
+#jointPane{align-items:start}
+#jointGroups{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+#jointGroups button{width:auto;margin:0;padding:3px 10px;background:#e8ece6;font-size:12px}
+#jointGroups button.on{background:#173330;color:#fff}
+#jointGrid{grid-auto-rows:max-content;align-content:start;display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px;max-height:330px;overflow:auto}
+#jointGrid button{margin:0;padding:3px;background:#f4f4f2;border:2px solid #d7dfd8;font-size:11px;line-height:1.15;color:#173330}
+#jointGrid button.on{border-color:#d62828;background:#fdecea}
+#jointGrid img{display:block;width:100%;margin:0}
+#jointDetail{display:flex;gap:10px;align-items:center;margin:8px 0;min-height:40px}
+#jointDetail img{width:84px;margin:0}
+#jointRows{max-height:340px;overflow:auto;margin:6px 0}
+.jointRow{display:grid;grid-template-columns:36px 1.3fr 1.5fr 1fr .8fr 26px;gap:4px;align-items:center;padding:2px;border-bottom:1px solid #edf0ec;font-size:12px}
+.jointRow.edited{background:#f3fbe2}
+.jointRow img{width:36px;margin:0}.jointRow i{text-align:center;font-style:normal;font-weight:bold}
+.jointRow select{margin:0;padding:3px 2px;font-size:12px;min-width:0}
+.jointRow button{margin:0;padding:2px;background:#e8ece6}
+.jointName small{display:block;color:#5b6f6b}
+#jointOut{max-height:120px;overflow:auto}
+#viewButtons button{margin:4px 0;padding:4px}
+#jointPane{display:grid;gap:12px}
+#jointCatalog:not(.picked) .pair{display:none}
+#jointSetup{margin:0 0 4px}
+#cadWorkspace .col:last-child{position:sticky;top:8px}
+#jointGrid{max-height:230px}
+#jointRows{max-height:280px}
+#viewButtons{margin:6px 0}
+.pair>label{min-width:0}
+@media(max-width:860px){.workspace,#imageBody{grid-template-columns:1fr}#cadWorkspace .col:last-child{position:static}.jointRow{grid-template-columns:36px 1fr 1fr}main,header{padding:8px}#statusbar{flex-wrap:wrap}}
 </style>
 <header>
   <b>U1 local skill</b>
-  <label id="headerProject">Project
-    <select id="projectPickHeader"></select>
-  </label>
-  <input id="projectNameHeader" placeholder="New project name">
-  <button type="button" id="newProjectHeader">Create project</button>
-  <label id="headerPipeline">Pipeline
-    <select id="pipelinePickHeader">
-      <option value="code-3d">Agentic CAD</option>
-      <option value="text-image-3d">Text-image-3D-PartCrafter</option>
-    </select>
-  </label>
+  <nav id="pipelineTabs" aria-label="Pipeline">
+    <button type="button" data-pipeline="code-3d">Agentic CAD</button>
+    <button type="button" data-pipeline="text-image-3d">Image → 3D → Parts</button>
+  </nav>
   <span id="mode">offline pod</span>
+  <select id="projectPickHeader" aria-label="Project"></select>
+  <input id="projectNameHeader" placeholder="New project name" aria-label="New project name">
+  <button type="button" id="newProjectHeader">Create project</button>
+  <select id="pipelinePickHeader" hidden aria-label="Pipeline">
+    <option value="code-3d">Agentic CAD</option>
+    <option value="text-image-3d">Text-image-3D-PartCrafter</option>
+  </select>
 </header>
+<div id="legacyPicks">
+  <label for="projectPick">Choose project</label><select id="projectPick"></select>
+  <label for="pipelinePick">Choose pipeline</label>
+  <select id="pipelinePick"><option value="code-3d">Agentic CAD</option><option value="text-image-3d">Text-image-3D-PartCrafter</option></select>
+  <input id="projectName" placeholder="New project name"><button type="button" id="newProject">Create project</button>
+</div>
+<div id="statusbar">
+  <pre id="projectInfo">Create or select a project before sending a design request.</pre>
+  <div id="workProgress" hidden>
+    <span id="workProgressLabel">Working…</span>
+    <div class="meter" id="workProgressMeter"><i id="workProgressFill"></i></div>
+  </div>
+  <pre id="pipelineStatus" title="Pipeline status">Checking GPU pipeline…</pre>
+</div>
 <main>
-  <section>
-    <article>
-      <strong>Project</strong>
-      <label for="projectPick">Choose project</label>
-      <select id="projectPick"></select>
-      <label for="pipelinePick">Choose pipeline</label>
-      <select id="pipelinePick">
-        <option value="code-3d">Agentic CAD</option>
-        <option value="text-image-3d">Text-image-3D-PartCrafter</option>
-      </select>
-      <div class="pair">
-        <input id="projectName" placeholder="New project name">
-        <button type="button" id="newProject">Create project</button>
+  <div id="cadWorkspace" class="workspace">
+    <div class="col">
+      <nav class="tabs" id="cadTabs" aria-label="CAD tools">
+        <button type="button" data-tab="design">Design</button>
+        <button type="button" data-tab="adjust">Adjust</button>
+        <button type="button" data-tab="joints">Joints</button>
+        <button type="button" data-tab="files">Files</button>
+      </nav>
+      <div class="card" data-panel="design">
+        <form id="chat">
+          <h2><label for="prompt" style="margin:0;font:inherit">Design request</label></h2>
+          <div data-slot="conversation"></div>
+          <p id="designHint">Describe a part or figure to build, or refine a part from the Image → 3D → PartCrafter pipeline.</p>
+          <textarea id="prompt" placeholder="Use HUMANOID to make a 7 inch figure. Files only."></textarea>
+          <button type="submit" id="designSend">Send to the local model</button>
+          <pre id="reply"></pre>
+          <div id="cadPartsBox" hidden>
+            <p class="hint">Project parts. Click one to view it and work on it.</p>
+            <div class="partList" id="cadParts"></div>
+          </div>
+          <details>
+            <summary>Start from an existing STL</summary>
+            <input id="stlFile" type="file" accept=".stl,model/stl" aria-label="Existing STL">
+            <button type="button" id="uploadStl">Upload STL for adjustment</button>
+            <pre id="stlReport">Upload an STL to inspect it, then ask for adjustments.</pre>
+          </details>
+        </form>
       </div>
-      <button type="button" id="handoffCad">Pull parts into Agentic CAD</button>
-      <pre id="projectInfo">Create or select a project before sending a design request.</pre>
-      <pre id="projectParts">No project parts yet.</pre>
-    </article>
-    <article>
-      <strong>Conversation</strong>
-      <pre id="conversationLog">No conversation yet.</pre>
-      <details>
-        <summary>Local inventory</summary>
-        <pre id="inventory">Checking local model endpoints and MCP servers…</pre>
-      </details>
-    </article>
-  </section>
-  <section>
-    <form id="chat">
-      <label for="prompt"><strong>Design request</strong></label>
-      <p id="designHint">Use this for Agentic CAD, or to refine a part from the Image → 3D → PartCrafter pipeline.</p>
-      <textarea id="prompt" placeholder="Use HUMANOID to make a 7 inch figure. Files only."></textarea>
-      <button type="submit" id="designSend">Send to the local model</button>
-      <pre id="reply"></pre>
-      <details>
-        <summary>Existing STL and system prompts</summary>
-        <label for="stlFile">Existing STL</label>
-        <input id="stlFile" type="file" accept=".stl,model/stl">
-        <button type="button" id="uploadStl">Upload STL for adjustment</button>
-        <pre id="stlReport">Upload an STL to inspect it, then ask for adjustments.</pre>
-        <pre id="chatPrompt">Loading chat system prompt…</pre>
-        <pre id="imagePrompt">Loading image system prompt…</pre>
-      </details>
-    </form>
-    <form id="pipeline">
-      <strong>Image → 3D → PartCrafter joints</strong>
-      <label for="pipePrompt">Object description</label>
-      <textarea id="pipePrompt" placeholder="A small owl figurine with a flat base"></textarea>
-      <div class="pair">
-        <label>Flux LoRA<select id="loraPick"><option value="">No LoRA (base Flux)</option></select></label>
-        <label>Reconstruction<select id="pipeRecon"><option value="triposr" selected>TripoSR</option><option value="trellis">TRELLIS.2-4B</option></select></label>
-      </div>
-      <div class="pair">
-        <label>LoRA strength<input id="loraScale" type="number" min="0" max="2" step="0.05" value="1"></label>
-        <label>LoRA trigger<input id="loraTrigger" type="text" placeholder="genre or style token"></label>
-      </div>
-      <label for="draftCount">Draft count <span id="draftCountValue">3</span>
-        <input id="draftCount" type="range" min="1" max="6" step="1" value="3">
-      </label>
-      <details>
-        <summary>Load a local LoRA</summary>
-        <input id="loraFile" type="file" accept=".safetensors">
-        <button type="button" id="uploadLora">Add LoRA to this machine</button>
-        <p id="loraInfo">Put genre LoRAs in inputs/loras or upload a .safetensors file.</p>
-      </details>
-      <div class="pair">
-        <label>Longest side (mm)<input id="pipeMm" type="number" min="1" max="1000" value="100"></label>
-        <label>Parts<input id="pipeParts" type="number" min="1" max="8" value="3"></label>
-      </div>
-      <div class="pair">
-        <label>Mesh detail<select id="pipeRes"><option>128</option><option selected>256</option><option>384</option></select></label>
-        <label>Joint<select id="pipeJoint"><option value="ball">Ball</option><option value="pivot">Pivot</option><option value="snap">Snap</option></select></label>
-      </div>
-      <p id="reconInfo">TripoSR stays the default. TRELLIS.2-4B needs the RTX 5090.</p>
-      <button type="submit" id="pipeDraft">Ask the agent for a Flux draft</button>
-      <p id="draftHint">Flux drafts appear here for approval before TripoSR and PartCrafter.</p>
-      <div id="draftGallery"></div>
-      <img id="pipelineImage" hidden alt="Generated Flux draft">
-      <label for="pipeFeedback">Feedback for the agent</label>
-      <textarea id="pipeFeedback" placeholder="Make the base thicker and keep the wings closer to the body"></textarea>
-      <div class="pair">
-        <button type="button" id="simpleRedraft">Simple redraft</button>
-        <button type="button" id="fullRedraft">Full redraft</button>
-      </div>
-      <button type="button" id="approveFlux" disabled>Approve selected image and continue to 3D</button>
-      <pre id="pipelineOut"></pre>
-    </form>
-  </section>
-  <section id="pipelinePane">
-    <article id="pipelineStatusCard">
-      <strong>Pipeline status</strong>
-      <div id="workProgress" hidden>
-        <span id="workProgressLabel">Working…</span>
-        <div class="meter" id="workProgressMeter"><i id="workProgressFill"></i></div>
-      </div>
-      <pre id="pipelineStatus">Checking GPU pipeline…</pre>
-    </article>
-    <article>
-      <strong>Downloads</strong>
-      <p id="downloadHint">Select a project to see its files.</p>
-      <p><a id="downloadZip" href="/download.zip">Download project outputs</a></p>
-      <pre id="downloads">Checking output files…</pre>
-    </article>
-  </section>
-  <section>
-    <article>
-      <strong>Model viewer</strong>
-      <label for="modelPick">STL file</label>
-      <select id="modelPick"></select>
-      <canvas id="modelView"></canvas>
-      <pre id="modelInfo">Choose an STL to inspect and tag.</pre>
-    </article>
+      <div class="card" data-panel="adjust" hidden>
+        <p class="hint">Click the model in the viewer to pick a spot, then describe the change.</p>
     <form id="markup">
       <strong>Select, tag and adjust</strong>
       <div class="pair">
@@ -191,9 +196,195 @@ label[for=projectPick],label[for=pipelinePick]{display:none}
       </div>
       <pre id="markupList">No markup yet.</pre>
     </form>
+      </div>
+      <div class="card" data-panel="joints" hidden>
+  <section id="jointPane">
+    <form id="jointForm" onsubmit="return false">
+      <strong>Articulation draft</strong>
+      <p id="jointSummary">Create a first draft of the joints for this figure.</p>
+      <details id="jointSetup" open><summary>New draft</summary>
+      <input id="jointDesc" aria-label="Figure description" placeholder="Describe the figure (optional), e.g. 7 inch armored knight">
+      <div class="pair">
+        <label>Figure type<select id="jointFamily"><option value="auto">Auto-detect</option><option value="humanoid">Humanoid</option><option value="mechanical">Mechanical</option><option value="animorphic">Animorphic</option></select></label>
+        <label>Build from<select id="jointSource"><option value="auto">Automatic</option><option value="template">Body template</option><option value="parts">Project parts</option><option value="model">Object in viewer</option></select></label>
+      </div>
+      <button type="button" id="jointDraft">Create joint draft</button>
+      </details>
+      <div id="jointWork" hidden>
+        <div id="jointRows"></div>
+        <div id="jointSplit" hidden></div>
+        <label for="jointText">Your guidance</label>
+        <textarea id="jointText" placeholder="The north end of chest needs a ratchet joint, while the east side needs a shield added"></textarea>
+        <button type="button" id="jointGuide">Apply guidance</button>
+        <div class="pair">
+          <button type="button" id="jointShow">Show draft</button>
+          <button type="button" id="jointBuildOne">Build selected object</button>
+          <button type="button" id="jointBuild">Build all joints</button>
+        </div>
+      </div>
+      <pre id="jointOut"></pre>
+    </form>
+    <form id="jointCatalog" onsubmit="return false">
+      <strong>Joint catalog</strong>
+      <div id="jointGroups"></div>
+      <div id="jointGrid"></div>
+      <div id="jointDetail"></div>
+      <div class="pair">
+        <label>Object<select id="jointObject"><option value="">Create a draft first</option></select></label>
+        <label>Direction<select id="jointDir"></select></label>
+      </div>
+      <div class="pair">
+        <label>Vertical<select id="jointVert"></select></label>
+        <label>Size mm<input id="jointSize" type="number" min="3" max="60" step="0.5" placeholder="auto"></label>
+      </div>
+      <div class="pair">
+        <button type="button" id="jointAdd" disabled>Add joint to draft</button>
+        <button type="button" id="jointSample" disabled>Preview sample in 3D</button>
+      </div>
+    </form>
   </section>
+      </div>
+      <div class="card" data-panel="files" data-slot="files" hidden></div>
+    </div>
+    <div class="col" data-slot="viewer"></div>
+  </div>
+
+  <div id="imageWorkspace" hidden>
+    <nav class="tabs" id="steps" aria-label="Pipeline steps">
+      <button type="button" data-step="1">Describe</button>
+      <button type="button" data-step="2">Review images</button>
+      <button type="button" data-step="3">3D mesh</button>
+      <button type="button" data-step="4">Parts</button>
+    </nav>
+    <div class="workspace" id="imageBody">
+      <div class="col">
+        <form id="pipeline">
+          <div data-stage="1">
+            <h2>Describe your object</h2>
+            <textarea id="pipePrompt" aria-label="Object description" placeholder="A small owl figurine with a flat base"></textarea>
+            <label for="draftCount">Draft count <span id="draftCountValue">3</span>
+              <input id="draftCount" type="range" min="1" max="6" step="1" value="3">
+            </label>
+            <button type="submit" id="pipeDraft">Ask the agent for a Flux draft</button>
+            <details>
+              <summary>Style (LoRA)</summary>
+              <label>Flux LoRA<select id="loraPick"><option value="">No LoRA (base Flux)</option></select></label>
+              <div class="pair">
+                <label>LoRA strength<input id="loraScale" type="number" min="0" max="2" step="0.05" value="1"></label>
+                <label>LoRA trigger<input id="loraTrigger" type="text" placeholder="genre or style token"></label>
+              </div>
+              <label>Load a local LoRA<input id="loraFile" type="file" accept=".safetensors"></label>
+              <button type="button" id="uploadLora" class="quiet">Add LoRA to this machine</button>
+              <p id="loraInfo" class="hint">Put genre LoRAs in inputs/loras or upload a .safetensors file.</p>
+            </details>
+          </div>
+          <div data-stage="2" hidden>
+            <h2>Review the images</h2>
+            <p class="hint">Pick an image on the right, or ask for changes.</p>
+            <label for="pipeFeedback">Feedback for the agent</label>
+            <textarea id="pipeFeedback" placeholder="Make the base thicker and keep the wings closer to the body"></textarea>
+            <div class="pair">
+              <button type="button" id="simpleRedraft" class="quiet" title="Keeps Flux loaded for a quick revision">Simple redraft</button>
+              <button type="button" id="fullRedraft" class="quiet" title="Wakes Qwen to rewrite the brief">Full redraft</button>
+            </div>
+            <button type="button" id="toMesh" disabled>Use selected image →</button>
+          </div>
+          <div data-stage="3" hidden>
+            <h2>Generate the 3D mesh</h2>
+            <label>Reconstruction<select id="pipeRecon"><option value="triposr" selected>TripoSR</option><option value="trellis">TRELLIS.2-4B</option></select></label>
+            <p id="reconInfo">TripoSR stays the default. TRELLIS.2-4B needs the RTX 5090.</p>
+          </div>
+          <h2 data-stage="4" hidden>Split into parts</h2>
+          <div data-stage="3 4" hidden>
+            <div class="pair">
+              <label>Longest side (mm)<input id="pipeMm" type="number" min="1" max="1000" value="100"></label>
+              <label>Mesh detail<select id="pipeRes"><option>128</option><option>256</option><option selected>384</option><option>512</option></select></label>
+            </div>
+          </div>
+          <div data-stage="3" hidden>
+            <button type="button" id="approveFlux" disabled>Approve selected image and generate 3D</button>
+            <button type="button" id="toParts" class="quiet" hidden>Mesh looks good →</button>
+          </div>
+          <div data-stage="4" hidden>
+            <label>Parts<input id="pipeParts" type="number" min="1" max="16" value="9"></label>
+            <p class="hint">PartCrafter makes the plain parts. Joints are added in the first Agentic CAD draft.</p>
+            <button type="button" id="continueParts" disabled>Continue to PartCrafter</button>
+          </div>
+          <p id="draftHint">Flux drafts appear here for approval before 3D reconstruction.</p>
+          <div data-stage="4" hidden>
+            <div class="partList" id="imageParts"></div>
+            <button type="button" id="handoffCad">Pull parts into Agentic CAD</button>
+          </div>
+          <pre id="pipelineOut"></pre>
+        </form>
+        <div class="card">
+          <details style="margin:0"><summary>Conversation</summary><div data-slot="conversation"></div></details>
+          <details><summary>Files</summary><div data-slot="files"></div></details>
+        </div>
+      </div>
+      <div class="col">
+        <div class="card" id="imageStage">
+          <div id="imageEmpty">Your Flux drafts will appear here.</div>
+          <img id="pipelineImage" hidden alt="Generated Flux draft">
+          <div id="draftGallery"></div>
+        </div>
+        <div data-slot="viewer" hidden></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="shared" hidden>
+    <article id="viewerCard">
+      <div id="viewerBar"><strong>Model</strong><select id="modelPick" aria-label="STL file"></select></div>
+      <div class="pair" id="viewButtons">
+        <button type="button" id="viewTop">Top view (default)</button>
+        <button type="button" id="viewAngled">Angled view</button>
+        <button type="button" id="pinMode">Pin and note</button>
+      </div>
+      <div id="viewWrap"><canvas id="modelView"></canvas></div>
+      <div id="explodeBar" hidden>
+        <label>Explode<input id="explode" type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
+        <label><input id="explodeLabels" type="checkbox" checked>Names</label>
+        <div id="explodeLegend"></div>
+      </div>
+      <div id="pinBox" hidden>
+        <p id="pinHint">Click the model to drop a pin.</p>
+        <div id="pinForm" hidden>
+          <div class="pair">
+            <label>Joint<select id="pinJoint"></select></label>
+            <label>Orientation<select id="pinHeading"></select></label>
+            <label>Size mm<input id="pinSize" type="number" min="3" max="60" step="0.5" placeholder="auto"></label>
+          </div>
+          <textarea id="pinNote" aria-label="Pin note" placeholder="Note, e.g. ratchet joint facing east, or thicken this edge"></textarea>
+        </div>
+        <div id="pinQueue"></div>
+        <div class="pair">
+          <button type="button" id="pinApply" disabled>Apply pins</button>
+          <button type="button" id="pinClear" class="quiet" disabled>Discard all</button>
+          <button type="button" id="pinBuild" class="quiet" disabled>Build pinned joints</button>
+        </div>
+        <pre id="pinOut"></pre>
+        <div id="pinList"></div>
+      </div>
+      <pre id="modelInfo">Choose an STL to inspect and tag.</pre>
+    </article>
+    <pre id="conversationLog">No conversation yet.</pre>
+    <div id="filesCard">
+      <strong>Downloads</strong>
+      <p id="downloadHint">Select a project to see its files.</p>
+      <p><a id="downloadZip" href="/download.zip">Download project outputs</a></p>
+      <pre id="downloads">Checking output files…</pre>
+      <details>
+        <summary>Local inventory and system prompts</summary>
+        <pre id="inventory">Checking local model endpoints and MCP servers…</pre>
+        <pre id="chatPrompt">Loading chat system prompt…</pre>
+        <pre id="imagePrompt">Loading image system prompt…</pre>
+      </details>
+    </div>
+  </div>
 </main>
 <script src="/markup.js"></script>
+<script src="/joints.js"></script>
 <script>
 const inventory = document.getElementById('inventory');
 const reply = document.getElementById('reply');
@@ -209,7 +400,6 @@ const projectPick = document.getElementById('projectPick');
 const projectPickHeader = document.getElementById('projectPickHeader');
 const pipelinePick = document.getElementById('pipelinePick');
 const pipelinePickHeader = document.getElementById('pipelinePickHeader');
-const projectParts = document.getElementById('projectParts');
 const projectInfo = document.getElementById('projectInfo');
 let pipelineChoice = localStorage.getItem('u1Pipeline') || 'code-3d';
 function syncPipelinePicks(path) {
@@ -217,6 +407,115 @@ function syncPipelinePicks(path) {
   pipelinePick.value = pipelineChoice;
   pipelinePickHeader.value = pipelineChoice;
   localStorage.setItem('u1Pipeline', pipelineChoice);
+  showWorkspace();
+}
+const byId = id => document.getElementById(id);
+let shownWorkspace = '';
+let cadTab = localStorage.getItem('u1CadTab') || 'design';
+let step = 1, stepKey = '', currentProject = {}, conversationRows = [];
+const inCad = () => pipelineChoice === 'code-3d';
+function showWorkspace() {
+  if (shownWorkspace === pipelineChoice) return;
+  const first = !shownWorkspace;
+  shownWorkspace = pipelineChoice;
+  const cad = inCad();
+  const space = byId(cad ? 'cadWorkspace' : 'imageWorkspace');
+  byId('cadWorkspace').hidden = !cad;
+  byId('imageWorkspace').hidden = cad;
+  document.querySelectorAll('#pipelineTabs button').forEach(b => { b.classList.toggle('on', b.dataset.pipeline === pipelineChoice); b.setAttribute('aria-pressed', b.dataset.pipeline === pipelineChoice); });
+  space.querySelector('[data-slot=viewer]').append(byId('viewerCard'));
+  space.querySelector('[data-slot=conversation]').append(conversationLog);
+  space.querySelector('[data-slot=files]').append(byId('filesCard'));
+  byId('viewTop').textContent = cad ? 'Top view (default)' : 'Top view';
+  byId('viewAngled').textContent = cad ? 'Angled view' : 'Angled view (default)';
+  if (!first) {
+    syncDesignRequest(currentProject);
+    showConversation(conversationRows);
+    refresh();
+    if (viewer) viewer.setView(cad ? 'top' : 'angled');
+    openedDraft = '';
+    if (!cad && pendingMesh) openModel(pendingMesh);
+    else if (selectedFile) loadSelected();
+  }
+}
+function showCadTab(tab) {
+  if (!document.querySelector(`[data-panel=${tab}]`)) tab = 'design';
+  cadTab = tab;
+  localStorage.setItem('u1CadTab', tab);
+  document.querySelectorAll('#cadTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== tab; });
+  if (tab === 'design') conversationLog.scrollTop = conversationLog.scrollHeight;
+}
+function showStep(n) {
+  step = Number(n);
+  document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('on', Number(b.dataset.step) === step));
+  document.querySelectorAll('[data-stage]').forEach(p => { p.hidden = !p.dataset.stage.split(' ').includes(String(step)); });
+  const model = step >= 3;
+  byId('imageStage').hidden = model;
+  byId('imageWorkspace').querySelector('[data-slot=viewer]').hidden = !model;
+  showHint();
+}
+let hint = {text: '', kind: ''};
+function showHint() {
+  const box = byId('draftHint');
+  let text = hint.text;
+  if (hint.kind === 'done' && step < 4) text = step === 2 ? 'Redraft to start another round, or reuse the selected image.' : '';
+  if (hint.kind === 'mesh' && step < 3) text = step === 2 ? 'Redraft for a different image, or reuse the selected one.' : '';
+  if (hint.kind === 'mesh' && step === 4) text = 'Choose how many parts to split the model into.';
+  if (hint.kind === 'wait' && step === 3) text = selectedDraft ? 'Check the size and detail, then generate the mesh.' : 'Select an image in step 2 first.';
+  if (hint.kind === 'wait' && step === 1) text = '';
+  if ((hint.kind === 'wait' || hint.kind === 'idle') && step === 4) text = 'Generate a 3D mesh in step 3 first.';
+  if (hint.kind === 'idle' && step === 3) text = 'Select an image in step 2 first.';
+  box.textContent = text;
+  box.hidden = !text;
+  box.classList.toggle('finished', hint.kind === 'done' && step === 4);
+}
+function followStep(project) {
+  const images = (project.draft_images || []).length;
+  const review = project.review || 'idle';
+  const meshReady = (review === 'awaiting_mesh' || review === 'done') && project.mesh_file;
+  const auto = review === 'done' && (project.parts || []).length ? 4 : meshReady ? 3 : images ? 2 : 1;
+  const reached = review === 'done' && auto === 4 ? 4 : auto - 1;
+  document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('done', Number(b.dataset.step) <= reached));
+  // Move along only when the pipeline itself advances, so manual browsing sticks.
+  const key = [project.id, auto, (project.draft_images || [])[0], project.mesh_file].join('|');
+  if (key !== stepKey) { stepKey = key; showStep(auto); }
+}
+function latestParts(parts) {
+  const files = (parts || []).map(projectRel);
+  if (!files.length) return [];
+  const dir = f => f.slice(0, f.lastIndexOf('/'));
+  const last = dir(files[files.length - 1]);
+  const unique = new Map();
+  for (const f of files) if (dir(f) === last) unique.set(f.replace(/-(128|256|384|512)\.stl$/, '.stl'), f);
+  return [...unique.values()];
+}
+function partName(f) {
+  const stem = f.split('/').pop().replace(/\.stl$/i, '').replace(/-(128|256|384|512)$/, '');
+  const m = stem.match(/(part_\d+|assembled|preview)/);
+  return m ? m[1].replace('_', ' ').replace(/^./, c => c.toUpperCase()) : stem;
+}
+function showParts(parts) {
+  const list = latestParts(parts);
+  for (const id of ['cadParts', 'imageParts']) {
+    const box = byId(id);
+    const key = list.join('|');
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.replaceChildren(...list.map(f => { const b = document.createElement('button'); b.type = 'button'; b.dataset.file = f; b.textContent = partName(f); b.title = f; return b; }));
+    }
+  }
+  byId('cadPartsBox').hidden = !list.length;
+  byId('handoffCad').hidden = !list.length;
+  markPart();
+}
+function markPart() {
+  document.querySelectorAll('.partList button').forEach(b => b.classList.toggle('on', b.dataset.file === selectedFile));
+}
+async function openModel(path) {
+  if (![...modelPick.options].some(option => option.value === path)) modelPick.add(new Option(path, path));
+  modelPick.value = path;
+  await loadSelected();
 }
 function projectOptions(projects) {
   return '<option value="">Select a project</option>' + projects.map(item => `<option value="${item.id}">${item.title || item.id}</option>`).join('');
@@ -231,7 +530,7 @@ function setProject(id, title) {
   else localStorage.removeItem('u1ProjectId');
   localStorage.removeItem('u1JobId');
   syncProjectPicks(jobId);
-  projectInfo.textContent = jobId ? `Project: ${title || jobId}\nId: ${jobId}` : 'Create or select a project before sending a design request.';
+  projectInfo.textContent = jobId ? (title || jobId) : 'Create or select a project to begin.';
 }
 async function refreshProjects() {
   const response = await fetch('/api/projects');
@@ -243,42 +542,53 @@ async function refreshProjects() {
   if (jobId && projects.some(item => item.id === jobId)) syncProjectPicks(jobId);
   else if (jobId && !projects.some(item => item.id === jobId)) setProject('', '');
   const current = projects.find(item => item.id === jobId);
+  currentProject = current || {};
   if (current) {
     setProject(current.id, current.title);
     syncPipelinePicks(current.pipeline || pipelineChoice);
-    projectParts.textContent = (current.parts || []).join('\n') || 'No project parts yet.';
+    showParts(current.parts);
     showProjectDrafts(current);
     showProjectLora(current);
     showProjectRecon(current);
     showProjectDraftCount(current);
+    showProjectMeshDetail(current);
     syncDesignRequest(current);
     showConversation(current.conversation || []);
   } else {
-    projectParts.textContent = 'No project parts yet.';
+    showParts([]);
     showProjectDrafts({});
     showProjectLora({});
     showProjectRecon({});
     showProjectDraftCount({});
+    showProjectMeshDetail({});
     syncDesignRequest({});
     showConversation([]);
   }
 }
 function showConversation(rows) {
-  conversationLog.textContent = (rows || []).map(item => {
+  conversationRows = rows || [];
+  const channel = inCad() ? 'cad' : 'pipeline';
+  const mine = conversationRows.filter(item => !item.channel || item.channel === channel);
+  const text = mine.map(item => {
     const who = item.role === 'agent' ? 'Agent' : 'User';
     return `${who}: ${item.text || ''}`;
   }).join('\n\n') || 'No conversation yet.';
+  if (conversationLog.textContent === text) return;
+  conversationLog.textContent = text;
   conversationLog.scrollTop = conversationLog.scrollHeight;
 }
 function syncDesignRequest(project) {
-  const allowed = !jobId || project.design_request !== false;
+  const allowed = inCad() && (!jobId || project.design_request !== false);
   const chat = document.getElementById('chat');
   const prompt = document.getElementById('prompt');
   const send = document.getElementById('designSend');
   chat.hidden = !allowed;
+  if (window.u1joints) u1joints.sync();
   prompt.disabled = !allowed;
   send.disabled = !allowed;
-  document.getElementById('designHint').textContent = 'Use this for Agentic CAD, or to refine a part from the Image → 3D → PartCrafter pipeline.';
+  document.getElementById('designHint').textContent = (project.parts || []).length
+    ? 'Describe what to build, or refine a part from the Image → 3D → PartCrafter pipeline.'
+    : 'Describe a part or figure to build. Include sizes in mm when you know them.';
 }
 function showProjectRecon(project) {
   const pick = document.getElementById('pipeRecon');
@@ -292,6 +602,15 @@ async function saveRecon() {
   const response = await fetch('/api/projects/' + jobId + '/recon', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({recon_backend: document.getElementById('pipeRecon').value})});
   const data = await response.json();
   document.getElementById('reconInfo').textContent = data.error || (data.recon_backend === 'trellis' ? 'Using TRELLIS.2-4B for the next approved draft.' : 'Using TripoSR for the next approved draft.');
+}
+function showProjectMeshDetail(project) {
+  const pick = document.getElementById('pipeRes');
+  const detail = String(project.mesh_detail == null ? 384 : project.mesh_detail);
+  if ([...pick.options].some(item => item.value === detail)) pick.value = detail;
+}
+async function saveMeshDetail() {
+  if (!jobId) return;
+  await fetch('/api/projects/' + jobId + '/mesh-detail', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mesh_detail: Number(document.getElementById('pipeRes').value)})});
 }
 function showProjectDraftCount(project) {
   const count = project.draft_count == null ? 3 : Number(project.draft_count);
@@ -333,6 +652,8 @@ async function saveLora() {
   document.getElementById('loraInfo').textContent = data.error || (data.lora ? `Using ${data.lora} at strength ${data.lora_scale}.` : 'Using base Flux with no LoRA.');
 }
 let selectedDraft = '';
+let pendingMesh = '';
+let shownMesh = '', openedDraft = '';
 function projectRel(path) {
   const text = String(path || '').replace(/\\/g, '/');
   const idx = Math.max(text.lastIndexOf('/outputs/'), text.lastIndexOf('/inputs/'));
@@ -346,22 +667,38 @@ function showProjectDrafts(project) {
   const gallery = document.getElementById('draftGallery');
   const images = (project.draft_images || []).map(projectRel);
   selectedDraft = project.draft_chosen ? projectRel(project.draft_image || '') : '';
-  gallery.innerHTML = images.map(path => `<button type="button" data-image="${path}" class="${path === selectedDraft ? 'selected' : ''}"><img src="${downloadUrl(path)}" alt="Flux draft"></button>`).join('');
+  const galleryHtml = images.map((path, i) => `<button type="button" data-image="${path}" class="${path === selectedDraft ? 'selected' : ''}"><img src="${downloadUrl(path)}" alt="Flux draft ${i + 1}"></button>`).join('');
+  if (gallery.dataset.html !== galleryHtml) { gallery.dataset.html = galleryHtml; gallery.innerHTML = galleryHtml; }
   const waiting = project.review === 'awaiting_approval' && images.length;
-  document.getElementById('approveFlux').disabled = !selectedDraft;
-  document.getElementById('draftHint').textContent = waiting
+  const finished = project.review === 'done';
+  const meshReady = (project.review === 'awaiting_mesh' || finished) && project.mesh_file;
+  document.getElementById('approveFlux').disabled = agentBusy || !selectedDraft;
+  document.getElementById('continueParts').disabled = agentBusy || !meshReady;
+  byId('toMesh').disabled = !selectedDraft;
+  byId('toParts').hidden = !meshReady;
+  followStep(project);
+  showHint();
+  hint = {kind: finished ? 'done' : meshReady ? 'mesh' : waiting ? 'wait' : 'idle', text: finished
+    ? '3D assets created, move to Agentic CAD for further refinement'
+    : meshReady
+    ? 'Inspect the reconstructed mesh in the model viewer. Raise mesh detail and generate 3D again to write a new preview, or continue to PartCrafter.'
+    : waiting
     ? (selectedDraft
       ? 'Working on the selected image. Feedback revises that image. Click it again to clear the selection.'
       : 'No image selected. Simple redraft keeps Flux loaded. Full redraft wakes Qwen and revises the brief. Select an image to revise that image, then approve it for 3D.')
-    : 'Flux drafts appear here for approval before TripoSR and PartCrafter.';
+    : 'Flux drafts appear here for approval before 3D reconstruction. Each new generation keeps the project name and the next number.'};
+  pendingMesh = project.mesh_file ? projectRel(project.mesh_file) : '';
+  const assembled = finished && latestParts(project.parts).find(f => /assembled/.test(f));
+  if (assembled) pendingMesh = assembled;
   const preview = selectedDraft || projectRel(project.draft_image || '') || images[0] || '';
   if (preview) {
-    pipelineImage.src = downloadUrl(preview);
+    if (pipelineImage.getAttribute('src') !== downloadUrl(preview)) pipelineImage.src = downloadUrl(preview);
     pipelineImage.hidden = false;
-  } else {
+  } else if (!agentBusy) {
     pipelineImage.hidden = true;
   }
-  pipelineJobId = project.pipeline_id || pipelineJobId;
+  byId('imageEmpty').hidden = !pipelineImage.hidden;
+  pipelineJobId = project.pipeline_id || '';
 }
 async function savePipeline(path) {
   syncPipelinePicks(path);
@@ -392,13 +729,24 @@ try {
 let selectedHit = null;
 let selectedFile = '';
 let lastMarkupId = '';
+let selectedWhere = '';
 async function loadSelected() {
   selectedFile = modelPick.value;
+  selectedHit = null;
+  selectedWhere = '';
+  if (window.u1joints) u1joints.loaded(selectedFile);
+  markPart();
   if (!viewer || !selectedFile) return;
   modelInfo.textContent = 'Loading ' + selectedFile + '…';
   try {
-    const mesh = await viewer.load('/download/' + selectedFile);
-    modelInfo.textContent = `${selectedFile}\nSize ${mesh.size.map(v => v.toFixed(2)).join(' × ')} mm\nGrid 10 mm, ticks 1 mm\nDrag to rotate, scroll to zoom, click the model to select a region.`;
+    const mesh = await viewer.load('/download/' + selectedFile + '?t=' + Date.now(), u1joints.scene(selectedFile));
+    if (!mesh) return;
+    const size = `${mesh.size.map(v => v.toFixed(1)).join(' × ')} mm · U1 bed 270 × 270 mm, model centered`;
+    modelInfo.textContent = mesh.parts
+      ? `${mesh.parts.length} parts · ${mesh.size.map(v => v.toFixed(0)).join(' × ')} mm assembled\nDirections are measured from each part's own center. Drag to rotate, scroll to zoom.`
+      : inCad()
+      ? `${size}\nNorth up, east right. 90° = up toward camera, 180° = down. Grid 10 mm.\nDrag to rotate, scroll to zoom, click to select.`
+      : `${size}\nDrag to rotate, scroll to zoom.`;
   } catch (error) {
     selectedFile = '';
     modelInfo.textContent = error.message || 'Could not load this STL.';
@@ -408,13 +756,27 @@ async function refreshModels() {
   const response = await fetch('/api/models');
   const data = await response.json();
   const current = modelPick.value;
-  modelPick.innerHTML = (data.files || []).map(item => `<option value="${item.path}">${item.path}</option>`).join('') || '<option value="">No STL files yet</option>';
-  if (current && [...modelPick.options].some(option => option.value === current)) modelPick.value = current;
-  if (modelPick.value && (modelPick.value !== selectedFile || !(viewer && viewer.mesh()))) await loadSelected();
+  const dirs = [currentProject.output_dir, jobId && 'outputs/' + jobId].filter(Boolean).map(d => d + '/');
+  const mine = f => dirs.some(d => f.startsWith(d));
+  const all = (data.files || []).map(item => item.path);
+  const option = f => `<option value="${f}">${mine(f) ? f.split('/').slice(2).join('/') : f}</option>`;
+  const group = (label, list) => list.length ? `<optgroup label="${label}">${list.map(option).join('')}</optgroup>` : '';
+  const listing = (group('This project', all.filter(mine)) + group('Uploads', all.filter(f => f.startsWith('inputs/'))) + group('Other files', all.filter(f => !mine(f) && !f.startsWith('inputs/')))) || '<option value="">No STL files yet</option>';
+  if (modelPick.dataset.html !== listing) { modelPick.dataset.html = listing; modelPick.innerHTML = listing; }
+  const draft = inCad() && u1joints.preferred();
+  if (draft && draft !== openedDraft) {
+    openedDraft = draft;
+    shownMesh = pendingMesh;
+    await u1joints.reveal();
+  } else if (pendingMesh && pendingMesh !== shownMesh && [...modelPick.options].some(option => option.value === pendingMesh)) {
+    modelPick.value = pendingMesh;
+    shownMesh = pendingMesh;
+  } else if (current && [...modelPick.options].some(option => option.value === current)) modelPick.value = current;
+  if (modelPick.value && modelPick.value !== selectedFile) await loadSelected();
 }
 async function refreshMarkup() {
   if (!jobId) {
-    markupList.textContent = 'Send a design request first so markup can attach to a job.';
+    markupList.textContent = 'Select a project first so markup can be saved.';
     return;
   }
   const response = await fetch('/api/markup?job_id=' + encodeURIComponent(jobId));
@@ -423,8 +785,12 @@ async function refreshMarkup() {
 }
 modelPick.addEventListener('change', loadSelected);
 document.getElementById('modelView').addEventListener('select', event => {
+  if (!inCad() || u1joints.drop(event.detail, selectedFile)) return;
+  if (cadTab !== 'joints') showCadTab('adjust');
   selectedHit = event.detail.hit_mm;
-  modelInfo.textContent = `${selectedFile}\nSelected point ${selectedHit.join(', ')} mm\nAdd a tag and note, then save markup for the agent.`;
+  selectedWhere = event.detail.where ? event.detail.where.label : '';
+  u1joints.pick(event.detail.where, selectedFile);
+  modelInfo.textContent = `Selected ${selectedWhere} (${selectedHit.join(', ')} mm)`;
 });
 document.getElementById('markup').addEventListener('submit', async event => {
   event.preventDefault();
@@ -442,6 +808,7 @@ document.getElementById('markup').addEventListener('submit', async event => {
     tag: document.getElementById('markupTag').value || selectedFile,
     note: document.getElementById('markupNote').value,
     hit_mm: selectedHit || [0, 0, 0],
+    where: selectedWhere,
     scale,
     translate: [0, 0, Number(document.getElementById('markupZ').value)],
     rotate: [0, 0, 0],
@@ -508,28 +875,35 @@ async function refresh() {
       image.service ? `image ${image.loaded ? 'loaded' : 'offloaded'}` : 'image: make image',
     ].join(' · ');
     const gpu = data.gpu || {};
-    const owner = gpu.owner ? `GPU: ${gpu.owner}` : '';
-    pipelineStatus.textContent = [
-      `${route.path || 'code-3d'} · ${ready}`,
-      route.ready ? '' : (route.reason || ''),
-      `Image/parts: ${imageGpu}${partsGpu !== imageGpu ? ' / ' + partsGpu : ''} · 3D: ${reconGpu}`,
-      env,
-      owner,
-    ].filter(Boolean).join('\n');
+    const owner = gpu.owner ? `GPU: ${gpu.owner}` : 'GPU: idle';
+    if (!(lastProgress && lastProgress.busy)) {
+      const full = [
+        `${route.path || 'code-3d'} · ${ready}`,
+        route.ready ? '' : (route.reason || ''),
+        `Image/parts: ${imageGpu}${partsGpu !== imageGpu ? ' / ' + partsGpu : ''} · 3D: ${reconGpu}`,
+        env,
+        owner,
+      ].filter(Boolean);
+      pipelineStatus.title = full.join('\n');
+      pipelineStatus.textContent = inCad()
+        ? [sandbox.served_model || 'No model', `${data.mcp.filter(m => m.ok).length}/${data.mcp.length} tool servers ready`, owner].join(' · ')
+        : route.ready ? [`GPU pipeline ready`, `${imageGpu} + ${reconGpu}`, owner].join(' · ') : full.slice(0, 2).join(' · ');
+      inventory.textContent += '\n\n' + full.join('\n');
+    }
   }
   const listed = await fetch('/api/outputs' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
   const files = await listed.json();
   const zip = document.getElementById('downloadZip');
   zip.href = files.zip || '#';
   document.getElementById('downloadHint').textContent = jobId
-    ? `Files for this project are written to ${files.output_dir || ('outputs/' + jobId)}.`
+    ? `Files for this project are written to ${files.output_dir || ('outputs/' + jobId)}. Each new generation uses the project name and the next number.`
     : 'Select a project to see its files. Each project writes to its own folder under outputs/.';
   downloads.innerHTML = (files.files || []).map(item =>
-    `<a href="${item.url}" download>${item.path}</a> (${item.bytes} bytes)`
+    `<a href="${item.url}" download title="${item.path}">${item.path.replace(/^outputs\/[^/]+\//, '')}</a> (${item.bytes > 1048576 ? (item.bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(item.bytes / 1024)) + ' KB'})`
   ).join('\n') || (jobId ? 'No files in this project yet.' : 'Select a project to see its downloads.');
+  await refreshProjects();
   refreshModels();
   refreshMarkup();
-  refreshProjects();
 }
 projectPick.addEventListener('change', () => chooseProject(projectPick.value));
 projectPickHeader.addEventListener('change', () => chooseProject(projectPickHeader.value));
@@ -540,11 +914,24 @@ document.getElementById('handoffCad').addEventListener('click', async () => {
     projectInfo.textContent = 'Create or select a project before sending a design request.';
     return;
   }
-  reply.textContent = 'Pulling parts into Agentic CAD…';
-  const response = await fetch('/api/projects/' + jobId + '/handoff', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
-  const data = await response.json();
-  syncPipelinePicks('code-3d');
-  reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
+  if (agentBusy) { pipelineOut.textContent = 'A pipeline step is already running. Wait for it to finish.'; return; }
+  pipelineOut.textContent = 'Opening the first joint draft in Agentic CAD…';
+  setPipelineBusy(true);
+  try {
+    const response = await fetch('/api/projects/' + jobId + '/handoff', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
+    const data = await response.json();
+    if (data.error) { pipelineOut.textContent = data.error; return; }
+    pipelineOut.textContent = '';
+    currentProject = {...currentProject, pipeline: 'code-3d', design_request: true};
+    syncPipelinePicks('code-3d');
+    showCadTab('joints');
+    reply.textContent = data.reply || '';
+    shownMesh = pendingMesh;
+    await u1joints.adopt(data.plan);
+    byId('jointOut').textContent = data.reply || '';
+  } finally {
+    setPipelineBusy(false);
+  }
   refresh();
 });
 async function createProject(title) {
@@ -615,18 +1002,21 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
 });
 let pipelineJobId = '';
 let agentBusy = false;
+let lastProgress = null;
 function setPipelineBusy(busy) {
   agentBusy = busy;
   document.getElementById('pipeDraft').disabled = busy;
   document.getElementById('simpleRedraft').disabled = busy;
   document.getElementById('fullRedraft').disabled = busy;
   document.getElementById('approveFlux').disabled = busy || !selectedDraft;
-  if (busy) document.getElementById('designSend').disabled = true;
+  document.getElementById('continueParts').disabled = busy || !pendingMesh;
+  document.getElementById('designSend').disabled = busy || byId('chat').hidden;
 }
 function showWorkProgress(data) {
   const box = document.getElementById('workProgress');
   const busy = Boolean(data && data.busy) || agentBusy;
   box.hidden = !busy;
+  pipelineStatus.hidden = busy;
   if (!busy) return;
   const percent = Math.max(0, Math.min(100, Number(data && data.percent) || 0));
   document.getElementById('workProgressLabel').textContent = (data && data.message) || 'Working…';
@@ -636,7 +1026,10 @@ function showWorkProgress(data) {
 async function refreshProgress() {
   try {
     const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
-    showWorkProgress(await response.json());
+    const data = await response.json();
+    lastProgress = data;
+    showWorkProgress(data);
+    if (data.busy && data.detail) pipelineStatus.textContent = data.detail;
   } catch (_err) {
     if (agentBusy) showWorkProgress({busy: true, indeterminate: true, message: 'Working…'});
   }
@@ -647,8 +1040,9 @@ function showPipelineReview(data) {
   if (pipelineJobId && (data.review || data.stage === 'await_review' || pipe.state === 'awaiting_approval' || (pipe.report && pipe.report.stages && pipe.report.stages.image))) {
     pipelineImage.src = '/api/pipeline/' + pipelineJobId + '/image?t=' + Date.now();
     pipelineImage.hidden = false;
+    byId('imageEmpty').hidden = true;
   }
-  if (data.reply) pipelineOut.textContent = data.reply;
+  if (data.reply || data.error) pipelineOut.textContent = data.reply || data.error;
 }
 async function sendAgentTurn(prompt) {
   if (!jobId) {
@@ -740,15 +1134,64 @@ document.getElementById('draftGallery').addEventListener('click', async (event) 
   }
   refreshProjects();
 });
-document.getElementById('approveFlux').addEventListener('click', async () => {
-  if (!selectedDraft) {
-    pipelineOut.textContent = 'Select a Flux image before approving it for 3D.';
+async function runPipelineStep(path, busyText, body) {
+  if (!jobId) {
+    pipelineOut.textContent = 'Create or select a project before sending a design request.';
     return;
   }
-  await sendAgentTurn('Approve the current Flux draft and continue to TripoSR and PartCrafter.');
+  if (agentBusy) {
+    pipelineOut.textContent = 'A pipeline step is already running. Wait for it to finish.';
+    return;
+  }
+  setPipelineBusy(true);
+  showWorkProgress({busy: true, indeterminate: true, percent: 8, message: busyText});
+  pipelineOut.textContent = busyText;
+  const progressTimer = setInterval(refreshProgress, 700);
+  try {
+    const response = await fetch('/api/projects/' + jobId + path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
+    showPipelineReview(data);
+    shownMesh = '';
+    selectedFile = '';
+    await refresh();
+    await refreshModels();
+  } finally {
+    clearInterval(progressTimer);
+    setPipelineBusy(false);
+    refreshProgress();
+  }
+}
+document.getElementById('approveFlux').addEventListener('click', async () => {
+  if (!selectedDraft) {
+    pipelineOut.textContent = 'Select a Flux image before reconstructing the 3D mesh.';
+    return;
+  }
+  await runPipelineStep('/reconstruct', 'Reconstructing the 3D mesh…', {
+    image: selectedDraft,
+    longest_mm: Number(document.getElementById('pipeMm').value),
+    resolution: Number(document.getElementById('pipeRes').value),
+    recon_backend: document.getElementById('pipeRecon').value,
+  });
+});
+document.getElementById('continueParts').addEventListener('click', async () => {
+  if (!pendingMesh) {
+    pipelineOut.textContent = 'Reconstruct and inspect the mesh before PartCrafter.';
+    return;
+  }
+  await runPipelineStep('/parts', 'Splitting parts with PartCrafter…', {
+    longest_mm: Number(document.getElementById('pipeMm').value),
+    num_parts: Number(document.getElementById('pipeParts').value),
+    resolution: Number(document.getElementById('pipeRes').value),
+  });
 });
 document.getElementById('pipeRecon').addEventListener('change', saveRecon);
 document.getElementById('draftCount').addEventListener('input', saveDraftCount);
+document.getElementById('pipeRes').addEventListener('change', saveMeshDetail);
 document.getElementById('loraPick').addEventListener('change', saveLora);
 document.getElementById('loraScale').addEventListener('change', saveLora);
 document.getElementById('loraTrigger').addEventListener('change', saveLora);
@@ -791,9 +1234,55 @@ document.getElementById('uploadStl').addEventListener('click', async () => {
   refresh();
   refreshModels();
 });
+document.getElementById('viewTop').addEventListener('click', () => viewer && viewer.setView('top'));
+document.getElementById('viewAngled').addEventListener('click', () => viewer && viewer.setView('angled'));
+u1joints.init({
+  jobId: () => jobId,
+  allowed: () => !document.getElementById('chat').hidden,
+  model: () => selectedFile,
+  refresh: () => refreshProjects(),
+  models: () => refreshModels(),
+  show: async (path, view) => {
+    shownMesh = pendingMesh;
+    openedDraft = u1joints.preferred() || openedDraft;
+    await openModel(path);
+    if (viewer) viewer.setView(view || 'top', view === 'angled');
+  },
+  explode: amount => viewer && viewer.setExplode(amount),
+  labels: on => viewer && viewer.setLabels(on),
+  notes: text => {
+    const prompt = byId('prompt');
+    prompt.value = (prompt.value.trim() ? prompt.value.trim() + '\n\n' : '') + text;
+    showCadTab('design');
+    byId('chat').requestSubmit();
+    prompt.value = '';
+  },
+  pins: list => viewer && viewer.setPins(list),
+});
+byId('pipelineTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) savePipeline(b.dataset.pipeline); });
+byId('cadTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showCadTab(b.dataset.tab); });
+byId('steps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showStep(b.dataset.step); });
+byId('toMesh').addEventListener('click', () => showStep(3));
+byId('toParts').addEventListener('click', () => showStep(4));
+byId('imageParts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) openModel(b.dataset.file); });
+byId('cadParts').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  openModel(b.dataset.file);
+  const prompt = byId('prompt');
+  const rest = prompt.value.replace(/^Working on \S+: /, '');
+  prompt.value = `Working on ${b.dataset.file}: ${rest}`;
+  prompt.focus();
+});
+byId('projectNameHeader').addEventListener('keydown', e => { if (e.key === 'Enter') byId('newProjectHeader').click(); });
+byId('pipeline').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); });
+syncPipelinePicks(pipelineChoice);
+if (!inCad() && viewer) viewer.setView('angled');
+showCadTab(cadTab);
+showStep(1);
 refreshLoras();
 refresh();
 refreshProgress();
 setInterval(refreshProgress, 1000);
+setInterval(refresh, 5000);
 </script>
 </html>

@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from mini_pipeline import draft_reference, finish_pipeline, run_pipeline, status
+from mini_pipeline import craft_pipeline, draft_reference, reconstruct_pipeline, run_pipeline, status
 from pathlib import Path as _Path
 
 JOBS_PATH = _Path(__file__).resolve().parent / "data" / "u1-pipeline-jobs.json"
@@ -33,7 +33,7 @@ def save_jobs():
 def repair_interrupted_jobs(store):
     changed = False
     for job in store.values():
-        if job.get("state") in {"queued", "drafting", "running"}:
+        if job.get("state") in {"queued", "drafting", "running", "reconstructing", "crafting"}:
             job["state"] = "failed"
             job["error"] = "Interrupted by service shutdown"
             changed = True
@@ -61,6 +61,7 @@ def run_draft(key, spec):
             image=spec.get("image") or spec.get("source_image") or "",
             strength=spec.get("strength", 0.62),
             hold=bool(spec.get("hold", True)),
+            project_name=spec.get("project_name") or "",
         )
         jobs[key].update(state="awaiting_approval", report=report, brief=brief, seed=seed, error="")
         save_jobs()
@@ -69,24 +70,46 @@ def run_draft(key, spec):
         save_jobs()
 
 
-def run_finish(key, spec):
-    jobs[key]["state"] = "running"
+def _report_with_image(key, spec):
+    report = dict(jobs[key].get("report") or {})
+    for field in ("job_id", "project_name"):
+        if spec.get(field):
+            report[field] = spec[field]
+    image = spec.get("image")
+    if image:
+        path = Path(image)
+        if not path.is_absolute():
+            path = ROOT / image
+        report.setdefault("stages", {}).setdefault("image", {})["file"] = str(path)
+    return report
+
+
+def run_reconstruct(key, spec):
+    jobs[key]["state"] = "reconstructing"
     save_jobs()
     try:
-        report = dict(jobs[key].get("report") or {})
-        image = spec.get("image")
-        if image:
-            path = Path(image)
-            if not path.is_absolute():
-                path = ROOT / image
-            report.setdefault("stages", {}).setdefault("image", {})["file"] = str(path)
-        report = finish_pipeline(
-            report,
+        report = reconstruct_pipeline(
+            _report_with_image(key, spec),
             longest_mm=float(spec.get("longest_mm", 100)),
-            resolution=int(spec.get("resolution", 256)),
-            num_parts=int(spec.get("num_parts", 3)),
-            joint=spec.get("joint", "ball"),
+            resolution=int(spec.get("resolution", 384)),
             recon_backend=spec.get("recon_backend") or spec.get("recon") or "triposr",
+        )
+        jobs[key].update(state="awaiting_mesh", report=report, error="")
+        save_jobs()
+    except Exception as exc:
+        jobs[key].update(state="failed", error=str(exc)[:600])
+        save_jobs()
+
+
+def run_parts(key, spec):
+    jobs[key]["state"] = "crafting"
+    save_jobs()
+    try:
+        report = craft_pipeline(
+            _report_with_image(key, {k: v for k, v in spec.items() if k != "image"}),
+            longest_mm=float(spec.get("longest_mm", 100)),
+            num_parts=int(spec.get("num_parts", 9)),
+            resolution=int(spec.get("resolution", 384)),
         )
         jobs[key].update(state="done", report=report, error="")
         save_jobs()
@@ -101,11 +124,11 @@ def run_full(key, spec):
         report = run_pipeline(
             spec.get("prompt", ""),
             longest_mm=float(spec.get("longest_mm", 100)),
-            resolution=int(spec.get("resolution", 256)),
-            num_parts=int(spec.get("num_parts", 3)),
-            joint=spec.get("joint", "ball"),
+            resolution=int(spec.get("resolution", 384)),
+            num_parts=int(spec.get("num_parts", 9)),
             filename=spec.get("filename", ""),
             job_id=spec.get("job_id") or "",
+            project_name=spec.get("project_name") or "",
         )
         jobs[key].update(state="done", report=report)
     except Exception as exc:
@@ -183,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self._job(key)
             if data is None:
                 return
-            if data.get("state") not in {"awaiting_approval", "failed"}:
+            if data.get("state") not in {"awaiting_approval", "awaiting_mesh", "done", "failed"}:
                 self._send({"error": "Wait for the current Flux draft before redrafting"}, 409)
                 return
             brief = spec.get("brief") or spec.get("prompt") or data.get("brief") or ""
@@ -202,13 +225,29 @@ class Handler(BaseHTTPRequestHandler):
             data = self._job(key)
             if data is None:
                 return
-            if data.get("state") != "awaiting_approval":
+            image = (((data.get("report") or {}).get("stages") or {}).get("image") or {}).get("file")
+            if data.get("state") not in {"awaiting_approval", "awaiting_mesh", "done", "failed"} or (data.get("state") == "failed" and not image):
                 self._send({"error": "Approve a finished Flux draft"}, 409)
                 return
             spec = {**(data.get("spec") or {}), **spec}
             data["state"] = "queued"
             save_jobs()
-            pool.submit(run_finish, key, spec)
+            pool.submit(run_reconstruct, key, spec)
+            self._send({"id": key, "state": "queued"})
+            return
+        if path.startswith("/jobs/") and path.endswith("/parts"):
+            key = path.split("/")[2]
+            data = self._job(key)
+            if data is None:
+                return
+            recon = (((data.get("report") or {}).get("stages") or {}).get("recon") or {}).get("file")
+            if data.get("state") not in {"awaiting_mesh", "done", "failed"} or not recon:
+                self._send({"error": "Review the reconstructed mesh before PartCrafter"}, 409)
+                return
+            spec = {**(data.get("spec") or {}), **spec}
+            data["state"] = "queued"
+            save_jobs()
+            pool.submit(run_parts, key, spec)
             self._send({"id": key, "state": "queued"})
             return
         self._send({"error": "Not found"}, 404)

@@ -1,4 +1,4 @@
-"""Local image → 3D → PartCrafter parts → printable joints. No printer control."""
+"""Local image → 3D → PartCrafter parts. Joints come later in Agentic CAD. No printer control."""
 import json
 import os
 import subprocess
@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+from asset_names import generation_stem, next_generation_folder, project_folder
 from gpu_assign import assign, route, visible
-from u1_dev import clamp_draft_count, draft_count
+from u1_dev import clamp_draft_count, clamp_mesh_detail, draft_count
 from pipeline import ROOT, export, source
 
 
@@ -117,7 +118,7 @@ def image_endpoint():
     return os.environ.get("U1_IMAGE_URL", "http://127.0.0.1:47834")
 
 
-def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.62, hold=False):
+def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.62, hold=False, draft=0, drafts=0):
     python = ROOT / ".text/bin/python"
     if not python.is_file():
         raise RuntimeError("Run make setup-text first")
@@ -134,6 +135,8 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         "image": image or "",
         "strength": float(strength if strength is not None else 0.62),
         "hold": bool(hold),
+        "draft": int(draft or 0),
+        "drafts": int(drafts or 0),
     }).encode()
     try:
         from urllib.error import HTTPError, URLError
@@ -170,7 +173,7 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
 def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"):
     backend = (backend or "triposr").strip().lower()
     if backend == "trellis":
-        return reconstruct_trellis(filename, longest_mm, folder, gpu)
+        return reconstruct_trellis(filename, longest_mm, folder, gpu, resolution)
     python = ROOT / ".venv/bin/python"
     if not python.is_file():
         raise RuntimeError("Run make setup-image first")
@@ -188,7 +191,9 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
         result = subprocess.run([
             str(python), "run.py", str(photo), "--device", "cuda:0",
             "--pretrained-model-name-or-path", str(ROOT / "models/TripoSR"),
-            "--mc-resolution", str(resolution), "--output-dir", str(recon_dir),
+            "--mc-resolution", str(clamp_mesh_detail(resolution)),
+            "--chunk-size", "2048" if clamp_mesh_detail(resolution) >= 384 else "8192",
+            "--output-dir", str(recon_dir),
         ], cwd=ROOT / "vendor/TripoSR", stdout=stream, stderr=subprocess.STDOUT, env=merged_env)
     if result.returncode:
         raise RuntimeError(f"Stage failed. See {log}")
@@ -196,23 +201,27 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
     mesh = trimesh.load(str(folder / "recon/0/mesh.obj"), force="mesh")
     report = export(mesh, longest_mm, folder)
     report["backend"] = "triposr"
+    report["mesh_detail"] = clamp_mesh_detail(resolution)
+    detail_path, preview_path = name_preview(folder, report["mesh_detail"], report["file"])
+    report["file"] = str(detail_path)
+    report["preview"] = str(preview_path)
     return report
 
 
-def reconstruct_trellis(filename, longest_mm, folder, gpu):
+def reconstruct_trellis(filename, longest_mm, folder, gpu, resolution=384):
     python = ROOT / ".trellis/bin/python"
     if not python.is_file() or not trellis_ready():
         raise RuntimeError("Run make setup-trellis first")
     from gpu_coord import occupy
     photo = photo_source(filename)
-    dest = folder / "preview.stl"
+    dest = folder / f"{generation_stem(folder)}-preview.stl"
     log = folder / "recon.log"
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = visible(gpu)
     with occupy("recon"):
         with log.open("a", encoding="utf-8") as stream:
             result = subprocess.run(
-                [str(python), str(ROOT / "trellis_recon.py"), str(photo), str(dest), "--mm", str(longest_mm)],
+                [str(python), str(ROOT / "trellis_recon.py"), str(photo), str(dest), "--mm", str(longest_mm), "--resolution", str(clamp_mesh_detail(resolution))],
                 cwd=ROOT,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
@@ -223,10 +232,25 @@ def reconstruct_trellis(filename, longest_mm, folder, gpu):
         report_path = dest.with_suffix(".json")
         report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {"file": str(dest)}
         report["backend"] = "trellis"
+        report["mesh_detail"] = clamp_mesh_detail(resolution)
+        detail_path, preview_path = name_preview(folder, report["mesh_detail"], dest)
+        report["file"] = str(detail_path)
+        report["preview"] = str(preview_path)
         return report
 
 
-def craft_parts(image_path, num_parts, folder, gpu):
+def partcrafter_detail(resolution):
+    detail = clamp_mesh_detail(resolution)
+    if detail <= 128:
+        return {"num_tokens": 1024, "dense_octree_depth": 8, "hierarchical_octree_depth": 9}
+    if detail <= 256:
+        return {"num_tokens": 1536, "dense_octree_depth": 8, "hierarchical_octree_depth": 9}
+    if detail <= 384:
+        return {"num_tokens": 2048, "dense_octree_depth": 8, "hierarchical_octree_depth": 9}
+    return {"num_tokens": 2048, "dense_octree_depth": 9, "hierarchical_octree_depth": 10}
+
+
+def craft_parts(image_path, num_parts, folder, gpu, resolution=384):
     python = ROOT / ".partcrafter/bin/python"
     weights = ROOT / "models/PartCrafter"
     vendor = ROOT / "vendor/PartCrafter"
@@ -245,9 +269,13 @@ def craft_parts(image_path, num_parts, folder, gpu):
         "--output_dir", str(out),
         "--tag", "kit",
         "--rmbg",
+        "--num_tokens", str(partcrafter_detail(resolution)["num_tokens"]),
+        "--dense_octree_depth", str(partcrafter_detail(resolution)["dense_octree_depth"]),
+        "--hierarchical_octree_depth", str(partcrafter_detail(resolution)["hierarchical_octree_depth"]),
     ]
     merged_env = os.environ.copy()
     merged_env.update(env)
+    merged_env["PYTHONPATH"] = str(vendor) + ((":" + merged_env["PYTHONPATH"]) if merged_env.get("PYTHONPATH") else "")
     with occupy("parts"):
         with (folder / "parts.log").open("a", encoding="utf-8") as stream:
             result = subprocess.run(args, cwd=vendor, stdout=stream, stderr=subprocess.STDOUT, env=merged_env)
@@ -259,99 +287,79 @@ def craft_parts(image_path, num_parts, folder, gpu):
         return produced
 
 
-def export_part_stls(part_dir, longest_mm, folder):
+def export_part_stls(part_dir, longest_mm, folder, resolution=384):
+    """Write plain part STLs that share one Z-up frame. Joints are added later in Agentic CAD."""
     import numpy as np
     import trimesh
-    meshes = []
     paths = sorted(part_dir.glob("part_*.glb")) + sorted(part_dir.glob("part_*.stl"))
-    if not paths:
+    loaded = []
+    for path in paths:
+        mesh = trimesh.load(str(path), force="mesh")
+        if mesh.is_empty or len(mesh.faces) < 4:
+            continue  # PartCrafter writes a dummy triangle when a part fails to decode.
+        if path.suffix == ".glb":
+            # glTF is Y-up. Stand the parts upright with Z up.
+            mesh.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        loaded.append(mesh)
+    if not loaded:
         raise RuntimeError("PartCrafter wrote no part meshes")
-    loaded = [trimesh.load(str(path), force="mesh") for path in paths]
-    extents = np.max([mesh.bounds[1] for mesh in loaded], axis=0) - np.min([mesh.bounds[0] for mesh in loaded], axis=0)
-    scale = longest_mm / max(float(extents.max()), 1e-6)
     origin = np.min([mesh.bounds[0] for mesh in loaded], axis=0)
+    extents = np.max([mesh.bounds[1] for mesh in loaded], axis=0) - origin
+    scale = longest_mm / max(float(extents.max()), 1e-6)
+    stem = generation_stem(folder)
     exported = []
     for index, mesh in enumerate(loaded):
-        mesh = mesh.copy()
         mesh.apply_translation(-origin)
         mesh.apply_scale(scale)
-        path = folder / f"part_{index:02}.stl"
+        path = folder / f"{stem}-part_{index:02}.stl"
         mesh.export(str(path))
-        meshes.append(mesh)
         exported.append(str(path))
-    assembled = trimesh.util.concatenate(meshes)
-    assembled_path = folder / "assembled_parts.stl"
-    assembled.export(str(assembled_path))
-    return exported, assembled_path, meshes
+    assembled_path = folder / f"{stem}-assembled.stl"
+    trimesh.util.concatenate(loaded).export(str(assembled_path))
+    return exported, assembled_path, loaded
 
 
-def propose_joints(meshes, kind="ball"):
-    import numpy as np
-    joints = []
-    for i, left in enumerate(meshes):
-        for j, right in enumerate(meshes[i + 1 :], i + 1):
-            try:
-                closest_a, closest_b = _closest_points(left, right)
-            except Exception:
-                continue
-            gap = float(np.linalg.norm(closest_a - closest_b))
-            span = max(left.extents.max(), right.extents.max())
-            if gap > max(4.0, 0.08 * span):
-                continue
-            center = ((closest_a + closest_b) / 2).tolist()
-            joints.append({
-                "parts": [i, j],
-                "kind": kind,
-                "center_mm": [round(v, 3) for v in center],
-                "gap_mm": round(gap, 3),
-            })
-    return joints
+def project_outputs(job_id="", project_name=""):
+    return project_folder(job_id, project_name)
 
 
-def _closest_points(left, right):
-    import numpy as np
-    a = left.sample(800) if len(left.faces) else left.vertices
-    b = right.sample(800) if len(right.faces) else right.vertices
-    delta = a[:, None, :] - b[None, :, :]
-    dist = np.linalg.norm(delta, axis=2)
-    ia, ib = np.unravel_index(dist.argmin(), dist.shape)
-    return a[ia], b[ib]
+def name_preview(folder, resolution, source_path):
+    folder = Path(folder)
+    preview_path = folder / f"{generation_stem(folder)}-preview.stl"
+    source_path = Path(source_path)
+    if source_path.resolve() != preview_path.resolve():
+        source_path.replace(preview_path)
+    return preview_path, preview_path
 
 
-def cut_joints(mesh_path, joints, folder, clearance=0.25):
-    python = ROOT / ".cad/bin/python"
-    if not python.is_file():
-        python = Path(sys.executable)
-    cuts = []
-    source_mesh = Path(mesh_path)
-    for index, joint in enumerate(joints):
-        out = folder / f"joint_{index:02}"
-        x, y, z = joint["center_mm"]
-        try:
-            _run([
-                str(python), str(ROOT / "joints.py"), str(source_mesh), joint["kind"],
-                str(x), str(y), str(z), "--clearance", str(clearance), "--out", str(out),
-            ], folder / "joints.log")
-            cuts.append({"joint": joint, "out": str(out), "ok": True})
-            source_mesh = out / "socket.stl" if (out / "socket.stl").is_file() else source_mesh
-        except Exception as exc:
-            cuts.append({"joint": joint, "ok": False, "error": str(exc)[:300]})
-    return cuts
-
-
-def project_outputs(job_id=""):
-    key = str(job_id or "").strip()
-    folder = ROOT / "outputs" / key if key else ROOT / "outputs"
-    folder.mkdir(parents=True, exist_ok=True)
+def stage_folder(report, stage):
+    """Give a repeated stage, or one from an older id-named folder, the next numbered generation."""
+    folder = Path(report["folder"]) if report.get("folder") else None
+    job_id = report.get("job_id") or ""
+    stages = report.get("stages") or {}
+    used = stage in stages or (stage == "recon" and "parts" in stages)
+    if folder is not None and (not job_id or (report.get("generation") and not used)):
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    if not job_id:
+        folder = project_outputs() / uuid4().hex
+        folder.mkdir(parents=True)
+        return folder
+    folder, generation = next_generation_folder(job_id, report.get("project_name") or "")
+    report["folder"], report["generation"] = str(folder), generation
     return folder
 
 
-def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.62, hold=False):
+def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.62, hold=False, project_name=""):
     count = draft_count() if count is None else clamp_draft_count(count)
     if not (ROOT / ".text/bin/python").is_file():
         raise RuntimeError("Run make setup-text first")
-    folder = project_outputs(job_id) / uuid4().hex
-    folder.mkdir(parents=True)
+    if job_id:
+        folder, generation = next_generation_folder(job_id, project_name)
+    else:
+        folder = project_outputs() / uuid4().hex
+        folder.mkdir(parents=True)
+        generation = 0
     gpus = assign()
     images = []
     for index in range(max(1, int(count))):
@@ -368,10 +376,15 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
             image=image,
             strength=strength,
             hold=hold,
+            draft=index + 1,
+            drafts=max(1, int(count)),
         )
         images.append(str(image_path))
     report = {
         "folder": str(folder),
+        "generation": generation,
+        "job_id": job_id,
+        "project_name": project_name or "",
         "gpus": gpus,
         "brief": prompt,
         "seed": int(seed),
@@ -394,62 +407,97 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
     return report
 
 
-def finish_pipeline(report, longest_mm=100, resolution=256, num_parts=3, joint="ball", recon_backend="triposr"):
-    if not 1 <= int(num_parts) <= 8:
-        raise ValueError("Use 1 to 8 parts")
-    if joint not in {"ball", "pivot", "snap"}:
-        raise ValueError("Joint must be ball, pivot or snap")
-    chosen = status()["route"]
-    if chosen["path"] != "text-image-3d":
-        raise RuntimeError(chosen["reason"])
+def approved_image(report):
     image_info = ((report or {}).get("stages") or {}).get("image") or {}
     image_path = Path(image_info.get("file") or "")
     if not image_path.is_absolute():
         image_path = ROOT / image_path
     if not image_path.is_file():
         raise RuntimeError("Approve a Flux draft before reconstruction")
-    folder = Path(report.get("folder") or (project_outputs(report.get("job_id") or "") / uuid4().hex))
-    folder.mkdir(parents=True, exist_ok=True)
+    return image_path
+
+
+def reconstruct_pipeline(report, longest_mm=100, resolution=384, recon_backend="triposr"):
+    chosen = status()["route"]
+    if chosen["path"] != "text-image-3d":
+        raise RuntimeError(chosen["reason"])
+    image_path = approved_image(report)
     gpus = assign()
     report = dict(report)
+    report["stages"] = dict(report.get("stages") or {})
+    folder = stage_folder(report, "recon")
+    report["folder"] = str(folder)
+    report["stages"].pop("parts", None)
     report["gpus"] = gpus
     report["recon_backend"] = recon_backend or "triposr"
-    report.setdefault("stages", {})
-    image_name = image_path.name
-    recon_gpu = gpus["image"] if report["recon_backend"] == "trellis" else gpus["recon"]
-    try:
+    resolution = clamp_mesh_detail(resolution)
+    report["mesh_detail"] = resolution
+    high_detail = report["recon_backend"] != "trellis" and resolution >= 384
+    recon_gpu = gpus["image"] if report["recon_backend"] == "trellis" or high_detail else gpus["recon"]
+    if high_detail:
+        from gpu_coord import occupy
+        with occupy("recon"):
+            recon = reconstruct(str(image_path), longest_mm, resolution, folder, recon_gpu, report["recon_backend"])
+    else:
         recon = reconstruct(str(image_path), longest_mm, resolution, folder, recon_gpu, report["recon_backend"])
-        report["stages"]["recon"] = recon
-    except Exception as exc:
-        report["stages"]["recon"] = {"ok": False, "error": str(exc)[:400]}
-    parts_dir = craft_parts(image_path, int(num_parts), folder, gpus["parts"])
-    part_files, assembled, meshes = export_part_stls(parts_dir, longest_mm, folder)
-    joints = propose_joints(meshes, joint)
-    target = Path(report["stages"].get("recon", {}).get("file") or assembled)
-    cuts = cut_joints(target, joints, folder) if joints else []
+    report["stages"]["recon"] = recon
+    (folder / "pipeline.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def craft_pipeline(report, longest_mm=100, num_parts=9, resolution=384):
+    if not 1 <= int(num_parts) <= 16:
+        raise ValueError("Use 1 to 16 parts")
+    chosen = status()["route"]
+    if chosen["path"] != "text-image-3d":
+        raise RuntimeError(chosen["reason"])
+    image_path = approved_image(report)
+    recon = ((report or {}).get("stages") or {}).get("recon") or {}
+    recon_file = Path(recon.get("file") or "")
+    if not recon_file.is_absolute():
+        recon_file = ROOT / recon_file
+    if not recon_file.is_file():
+        raise RuntimeError("Review the reconstructed mesh before PartCrafter")
+    gpus = assign()
+    report = dict(report)
+    report["stages"] = dict(report.get("stages") or {})
+    folder = stage_folder(report, "parts")
+    report["folder"] = str(folder)
+    report["gpus"] = gpus
+    resolution = clamp_mesh_detail(resolution or report.get("mesh_detail") or 384)
+    report["mesh_detail"] = resolution
+    parts_dir = craft_parts(image_path, int(num_parts), folder, gpus["parts"], resolution)
+    part_files, assembled, _ = export_part_stls(parts_dir, longest_mm, folder, resolution)
     report["stages"]["parts"] = {
         "files": part_files,
         "assembled": str(assembled),
-        "joints": joints,
-        "cuts": cuts,
-        "note": "PartCrafter splits the object into parts. Printable connectors come from the local joint helper.",
+        "requested": int(num_parts),
+        "up_axis": "z",
+        "note": "PartCrafter made the initial parts. Joints are added in the first Agentic CAD draft.",
     }
     (folder / "pipeline.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
 
-def run_pipeline(prompt, longest_mm=100, resolution=256, num_parts=3, joint="ball", filename="", job_id=""):
-    if not 1 <= int(num_parts) <= 8:
-        raise ValueError("Use 1 to 8 parts")
-    if joint not in {"ball", "pivot", "snap"}:
-        raise ValueError("Joint must be ball, pivot or snap")
+def finish_pipeline(report, longest_mm=100, resolution=384, num_parts=9, recon_backend="triposr"):
+    report = reconstruct_pipeline(report, longest_mm=longest_mm, resolution=resolution, recon_backend=recon_backend)
+    return craft_pipeline(report, longest_mm=longest_mm, num_parts=num_parts, resolution=resolution)
+
+
+def run_pipeline(prompt, longest_mm=100, resolution=384, num_parts=9, filename="", job_id="", project_name=""):
+    if not 1 <= int(num_parts) <= 16:
+        raise ValueError("Use 1 to 16 parts")
     chosen = status()["route"]
     if chosen["path"] != "text-image-3d":
         raise RuntimeError(chosen["reason"])
-    folder = project_outputs(job_id) / uuid4().hex
-    folder.mkdir(parents=True)
+    if job_id:
+        folder, generation = next_generation_folder(job_id, project_name)
+    else:
+        folder = project_outputs() / uuid4().hex
+        folder.mkdir(parents=True)
+        generation = 0
     gpus = assign()
-    report = {"folder": str(folder), "gpus": gpus, "stages": {}, "job_id": job_id}
+    report = {"folder": str(folder), "generation": generation, "project_name": project_name or "", "gpus": gpus, "stages": {}, "job_id": job_id}
     image_name = filename
     if not image_name:
         image_name = folder.name + ".png"
@@ -460,39 +508,23 @@ def run_pipeline(prompt, longest_mm=100, resolution=256, num_parts=3, joint="bal
         image_path = photo_source(image_name)
         report["stages"]["image"] = {"file": str(image_path), "reused": True}
 
-    try:
-        recon = reconstruct(str(image_path), longest_mm, resolution, folder, gpus["recon"])
-        report["stages"]["recon"] = recon
-    except Exception as exc:
-        report["stages"]["recon"] = {"ok": False, "error": str(exc)[:400]}
-
-    parts_dir = craft_parts(image_path, int(num_parts), folder, gpus["parts"])
-    part_files, assembled, meshes = export_part_stls(parts_dir, longest_mm, folder)
-    joints = propose_joints(meshes, joint)
-    target = Path(report["stages"].get("recon", {}).get("file") or assembled)
-    cuts = cut_joints(target, joints, folder) if joints else []
-    report["stages"]["parts"] = {
-        "files": part_files,
-        "assembled": str(assembled),
-        "joints": joints,
-        "cuts": cuts,
-        "note": "PartCrafter splits the object into parts. Printable connectors come from the local joint helper.",
-    }
-    (folder / "pipeline.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    return report
+    report = reconstruct_pipeline(report, longest_mm=longest_mm, resolution=resolution, recon_backend="triposr")
+    return craft_pipeline(report, longest_mm=longest_mm, num_parts=num_parts, resolution=resolution)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--status"]:
         print(json.dumps(status(), indent=2))
     elif sys.argv[1:] == ["--test"]:
+        import tempfile
         import trimesh
-        left = trimesh.creation.box(extents=[20, 20, 20])
-        right = trimesh.creation.box(extents=[20, 20, 20])
-        right.apply_translation([18, 0, 0])
-        joints = propose_joints([left, right], "ball")
-        assert joints and joints[0]["parts"] == [0, 1]
-        print("Joint proposal checks passed")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            trimesh.creation.box(extents=[1, 2, 1]).export(str(src / "part_00.glb"))
+            files, assembled, meshes = export_part_stls(src, 100, Path(tmp))
+            assert len(files) == 1 and abs(meshes[0].extents[2] - 100) < 0.01
+        print("Part export checks passed")
     else:
         prompt = " ".join(sys.argv[1:]).strip() or "a small owl figurine with a flat base"
         print(json.dumps(run_pipeline(prompt), indent=2))
