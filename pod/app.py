@@ -1,4 +1,5 @@
 """Portable local UI for the disconnected U1 design skill."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,16 @@ PORT = int(os.environ.get("U1_POD_PORT", "47832"))
 PIPELINE = os.environ.get("U1_PIPELINE_URL", "http://127.0.0.1:47833")
 IMAGE = os.environ.get("U1_IMAGE_URL", "http://127.0.0.1:47834")
 HERE = Path(__file__).resolve().parent
+TURN_LOCKS = {}
+TURN_BUSY = "This project is already working on a request. Wait for the current reply to finish."
+
+
+def turn_lock(job_id):
+    lock = TURN_LOCKS.get(job_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        TURN_LOCKS[job_id] = lock
+    return lock
 
 
 def pipeline_request(path, payload=None, timeout=8):
@@ -37,6 +48,14 @@ def pipeline_request(path, payload=None, timeout=8):
                 return json.loads(body.decode()), response.status
             return body, response.status
     except URLError as exc:
+        from urllib.error import HTTPError
+        if isinstance(exc, HTTPError):
+            detail = exc.read().decode("utf-8", "replace")
+            try:
+                detail = json.loads(detail).get("error") or detail
+            except json.JSONDecodeError:
+                pass
+            raise RuntimeError(detail or f"Pipeline request failed with HTTP {exc.code}") from exc
         raise RuntimeError("Start the local GPU pipeline with make pipeline") from exc
 
 
@@ -84,6 +103,58 @@ def image_status():
             return json.loads(response.read().decode())
     except Exception as exc:
         return {"service": False, "error": str(exc)[:200]}
+
+
+def work_progress(job_id=""):
+    image = image_status()
+    gpu = gpu_status()
+    pipeline = {}
+    stage = ""
+    if job_id:
+        try:
+            from artifacts import load_state
+            key = (load_state(job_id) or {}).get("pipeline_id") or ""
+            if key:
+                data, _code = pipeline_request(f"/jobs/{key}", timeout=2)
+                if isinstance(data, dict):
+                    pipeline = data
+                    stage = str(data.get("state") or "")
+        except Exception:
+            pipeline = {}
+    image_progress = image.get("progress") or {}
+    turn_busy = bool(job_id and turn_lock(job_id).locked())
+    busy = bool(turn_busy or image.get("busy") or stage in {"queued", "drafting", "running"})
+    percent = int(image_progress.get("percent") or 0)
+    message = image_progress.get("message") or ""
+    if stage == "queued":
+        percent = max(percent, 5)
+        message = message or "Flux draft queued"
+    elif stage == "drafting":
+        percent = max(percent, 12)
+        message = message or "Generating Flux draft"
+    elif stage == "running":
+        percent = max(percent, 70)
+        message = "Reconstructing 3D and splitting parts"
+    if turn_busy and (not message or message == "Idle"):
+        message = "Working with the agent"
+    if not busy:
+        percent = 0
+        message = "Idle"
+    return {
+        "busy": busy,
+        "percent": percent,
+        "message": message or ("Working" if busy else "Idle"),
+        "indeterminate": bool(busy and percent < 12),
+        "stage": stage,
+        "image": image_progress,
+        "gpu": {"owner": gpu.get("owner") or "", "service": bool(gpu.get("service"))},
+        "pipeline": {"id": pipeline.get("id") or "", "state": stage},
+    }
+
+
+async def progress(request: Request):
+    job_id = str(request.query_params.get("job_id") or "").strip()
+    return JSONResponse(work_progress(job_id))
 
 
 def gpu_status():
@@ -141,6 +212,7 @@ def project_payload(job):
     from artifacts import design_request_allowed
     item["design_request"] = design_request_allowed(job["id"])
     item["recon_backend"] = state.get("recon_backend") or "triposr"
+    item["draft_count"] = state.get("draft_count") if state.get("draft_count") is not None else 3
     item["output_dir"] = state.get("output_dir") or f"outputs/{job['id']}"
     from artifacts import read_conversation
     item["conversation"] = read_conversation(job["id"])
@@ -167,6 +239,21 @@ async def projects_create(request: Request):
     if pipeline in {"code-3d", "text-image-3d"}:
         set_pipeline(job_id, pipeline)
     return JSONResponse(project_payload(store.get_job(job_id)), 201)
+
+
+async def projects_draft_count(request: Request):
+    from memory import open_store
+    from artifacts import set_draft_count
+    payload = await request.json()
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    try:
+        set_draft_count(job_id, payload.get("draft_count") or payload.get("count") or 3)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(project_payload(store.get_job(job_id)))
 
 
 async def projects_recon(request: Request):
@@ -324,43 +411,133 @@ async def complete(request: Request):
     job_id = str(payload.get("job_id") or "").strip()
     if not job_id or not open_store().get_job(job_id):
         return JSONResponse({"error": "Create or select a project before sending a design request"}, 422)
-    channel = str(payload.get("channel") or "cad").strip().lower()
-    from artifacts import design_request_allowed, load_state
-    state = load_state(job_id)
-    if channel == "pipeline":
-        pipeline = "text-image-3d"
-        from artifacts import select_draft
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        channel = str(payload.get("channel") or "cad").strip().lower()
+        from artifacts import design_request_allowed, load_state
+        state = load_state(job_id)
+        if channel == "pipeline":
+            pipeline = "text-image-3d"
+            from artifacts import select_draft
+            try:
+                select_draft(job_id, payload.get("image") or "")
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 422)
+        else:
+            if not design_request_allowed(job_id):
+                return JSONResponse({
+                    "error": "Design request is for Agentic CAD, or for refining parts from the image pipeline. Use the Image → 3D → PartCrafter form for Flux drafts.",
+                }, 422)
+            pipeline = None
+            channel = "cad"
+        from artifacts import append_conversation
+        user_text = str(payload.get("prompt") or (messages[-1].get("content") if messages else "") or "")
+        append_conversation(job_id, "user", user_text, channel=channel)
+        try:
+            result = await run_job(
+                messages,
+                job_id=job_id,
+                prompt=payload.get("prompt"),
+                pipeline=pipeline,
+                channel=channel,
+            )
+        except Exception as exc:
+            append_conversation(job_id, "agent", str(exc)[:800], channel=channel)
+            return JSONResponse({"error": str(exc)[:800]}, 503)
+        reply = result.get("reply") or result.get("error") or ""
+        if result.get("stage") or result.get("route"):
+            reply = f"Stage: {result.get('stage') or 'unset'}\nRoute: {result.get('route') or 'unset'}\n\n{reply}".strip()
+        append_conversation(job_id, "agent", reply, channel=channel)
+        result["conversation"] = __import__("artifacts").read_conversation(job_id)
+        return JSONResponse(result)
+
+
+async def wait_for_pipeline_job(key, wanted, timeout=1200):
+    deadline = asyncio.get_running_loop().time() + timeout
+    report = {}
+    while asyncio.get_running_loop().time() < deadline:
+        data, _code = pipeline_request(f"/jobs/{key}", timeout=8)
+        report = data if isinstance(data, dict) else {}
+        state = str(report.get("state") or "")
+        if state in wanted or state == "failed":
+            return report
+        await asyncio.sleep(1)
+    raise RuntimeError("Flux redraft timed out")
+
+
+async def projects_simple_redraft(request: Request):
+    from memory import open_store
+    from artifacts import append_conversation, append_feedback, load_state, record_draft, select_draft
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    payload = await request.json()
+    feedback = str(payload.get("feedback") or payload.get("prompt") or "").strip()
+    if not feedback:
+        return JSONResponse({"error": "Write feedback before a simple redraft"}, 422)
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        state = load_state(job_id)
+        if state.get("review") != "awaiting_approval":
+            return JSONResponse({"error": "Generate a Flux draft before a simple redraft"}, 422)
+        key = str(state.get("pipeline_id") or "")
+        if not key:
+            return JSONResponse({"error": "No Flux draft is ready to revise"}, 422)
         try:
             select_draft(job_id, payload.get("image") or "")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 422)
-    else:
-        if not design_request_allowed(job_id):
-            return JSONResponse({
-                "error": "Design request is for Agentic CAD, or for refining parts from the image pipeline. Use the Image → 3D → PartCrafter form for Flux drafts.",
-            }, 422)
-        pipeline = None
-        channel = "cad"
-    from artifacts import append_conversation
-    user_text = str(payload.get("prompt") or (messages[-1].get("content") if messages else "") or "")
-    append_conversation(job_id, "user", user_text, channel=channel)
-    try:
-        result = await run_job(
-            messages,
-            job_id=job_id,
-            prompt=payload.get("prompt"),
-            pipeline=pipeline,
-            channel=channel,
+        state = load_state(job_id)
+        selected = state.get("draft_image") if state.get("draft_chosen") else ""
+        brief = str(state.get("brief") or "").strip()
+        prompt = f"{brief}. Apply this revision: {feedback}".strip(". ")
+        append_conversation(job_id, "user", "Simple redraft: " + feedback, channel="pipeline")
+        append_feedback(job_id, feedback)
+        redraft = {
+            "brief": prompt,
+            "prompt": prompt,
+            "feedback": feedback,
+            "job_id": job_id,
+            "hold": True,
+            "lora": state.get("lora") or "",
+            "lora_scale": state.get("lora_scale") if state.get("lora_scale") is not None else 1.0,
+            "lora_trigger": state.get("lora_trigger") or "",
+            "count": state.get("draft_count") if state.get("draft_count") is not None else 3,
+        }
+        if selected:
+            redraft["image"] = selected
+            redraft["strength"] = 0.62
+        try:
+            pipeline_request(f"/jobs/{key}/redraft", redraft, timeout=15)
+            report = await wait_for_pipeline_job(key, {"awaiting_approval"})
+            if report.get("state") != "awaiting_approval":
+                raise RuntimeError(report.get("error") or "Simple Flux redraft failed")
+            image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
+            image = image_stage.get("file")
+            record_draft(job_id, key, image, brief or prompt, seed=report.get("seed") or 43, images=image_stage.get("files") or [])
+        except Exception as exc:
+            append_conversation(job_id, "agent", str(exc)[:800], channel="pipeline")
+            return JSONResponse({"error": str(exc)[:800]}, 503)
+        reply = (
+            "Simple redraft kept Flux loaded and applied the feedback"
+            + (" to the selected image." if selected else " from the current brief.")
+            + " Review the new image, send another simple redraft, run a full Qwen redraft, or approve it to continue to 3D."
         )
-    except Exception as exc:
-        append_conversation(job_id, "agent", str(exc)[:800], channel=channel)
-        return JSONResponse({"error": str(exc)[:800]}, 503)
-    reply = result.get("reply") or result.get("error") or ""
-    if result.get("stage") or result.get("route"):
-        reply = f"Stage: {result.get('stage') or 'unset'}\nRoute: {result.get('route') or 'unset'}\n\n{reply}".strip()
-    append_conversation(job_id, "agent", reply, channel=channel)
-    result["conversation"] = __import__("artifacts").read_conversation(job_id)
-    return JSONResponse(result)
+        append_conversation(job_id, "agent", reply, channel="pipeline")
+        result = project_payload(open_store().get_job(job_id))
+        result.update({
+            "stage": "await_review",
+            "route": "text-image-3d",
+            "reply": reply,
+            "review": True,
+            "pipeline": {"id": key, **report},
+            "job_id": job_id,
+        })
+        return JSONResponse(result)
 
 
 async def start_pipeline(request: Request):
@@ -539,6 +716,7 @@ app = Starlette(routes=[
     Route("/api/markup/delete", markup_delete, methods=["POST"]),
     Route("/api/markup/preview", markup_preview, methods=["POST"]),
     Route("/api/status", status),
+    Route("/api/progress", progress),
     Route("/api/mcp", inventory),
     Route("/api/skill", skill),
     Route("/api/prompts", prompts),
@@ -547,8 +725,10 @@ app = Starlette(routes=[
     Route("/api/projects/{id}", projects_rename, methods=["POST"]),
     Route("/api/projects/{id}/pipeline", projects_pipeline, methods=["POST"]),
     Route("/api/projects/{id}/recon", projects_recon, methods=["POST"]),
+    Route("/api/projects/{id}/draft-count", projects_draft_count, methods=["POST"]),
     Route("/api/projects/{id}/handoff", projects_handoff, methods=["POST"]),
     Route("/api/projects/{id}/draft", projects_select_draft, methods=["POST"]),
+    Route("/api/projects/{id}/simple-redraft", projects_simple_redraft, methods=["POST"]),
     Route("/api/projects/{id}/lora", projects_lora, methods=["POST"]),
     Route("/api/loras", loras_index),
     Route("/api/loras", loras_upload, methods=["POST"]),

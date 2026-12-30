@@ -30,7 +30,19 @@ def save_jobs():
     JOBS_PATH.write_text(json.dumps(jobs, indent=2) + "\n", encoding="utf-8")
 
 
+def repair_interrupted_jobs(store):
+    changed = False
+    for job in store.values():
+        if job.get("state") in {"queued", "drafting", "running"}:
+            job["state"] = "failed"
+            job["error"] = "Interrupted by service shutdown"
+            changed = True
+    return changed
+
+
 jobs = load_jobs()
+if repair_interrupted_jobs(jobs):
+    save_jobs()
 
 
 def run_draft(key, spec):
@@ -41,12 +53,14 @@ def run_draft(key, spec):
         report = draft_reference(
             brief,
             seed=seed,
+            count=spec.get("count") or spec.get("draft_count"),
             lora=spec.get("lora") or "",
             lora_scale=spec.get("lora_scale", 1.0),
             lora_trigger=spec.get("lora_trigger") or "",
             job_id=spec.get("job_id") or "",
             image=spec.get("image") or spec.get("source_image") or "",
             strength=spec.get("strength", 0.62),
+            hold=bool(spec.get("hold", True)),
         )
         jobs[key].update(state="awaiting_approval", report=report, brief=brief, seed=seed, error="")
         save_jobs()

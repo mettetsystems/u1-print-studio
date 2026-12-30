@@ -13,11 +13,19 @@ def image_size():
     return 512 if enabled() else 896
 
 
+def clamp_draft_count(value, default=3):
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        count = int(default)
+    return max(1, min(6, count))
+
+
 def draft_count():
     raw = os.environ.get("U1_DRAFT_COUNT", "").strip()
     if raw.isdigit():
-        return max(1, min(3, int(raw)))
-    return 1 if enabled() else 3
+        return clamp_draft_count(raw)
+    return 3
 
 
 def llama_ctx():

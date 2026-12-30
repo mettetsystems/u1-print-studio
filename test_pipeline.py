@@ -90,19 +90,66 @@ class Tests(unittest.TestCase):
         self.assertFalse(report["loaded"])
         self.assertIn(report["backend"], {"vllm", "diffusers"})
         self.assertIn("loras", report)
+        self.assertIn("progress", report)
+        self.assertEqual(report["progress"]["phase"], "idle")
+        self.assertIn("hold", __import__("inspect").signature(image_service.generate).parameters)
+        source = __import__("inspect").getsource(image_service)
+        self.assertNotIn("from_pipe", source)
+        self.assertIn("FluxImg2ImgPipeline(", __import__("inspect").getsource(image_service.img2img_pipeline))
+        self.assertIn("transformer=PIPE.transformer", source)
+
+    def test_flux_refuses_to_start_when_host_memory_is_low(self):
+        with patch.object(image_service, "host_memory", return_value={"available_mb": 512, "swap_free_mb": 0}):
+            try:
+                image_service.ensure_memory(need_load=True)
+                raise AssertionError("loaded Flux with too little system memory")
+            except RuntimeError as exc:
+                self.assertIn("Not enough system memory for Flux", str(exc))
+        with patch.object(image_service, "host_memory", return_value={"available_mb": 1024, "swap_free_mb": 0}):
+            try:
+                image_service.ensure_memory(need_load=False)
+                raise AssertionError("started a Flux draft with too little system memory")
+            except RuntimeError as exc:
+                self.assertIn("Not enough system memory for Flux", str(exc))
+
+    def test_flux_unloads_when_weights_leave_bf16_or_rss_is_high(self):
+        class FakeWeight:
+            dtype = "float32"
+
+        class FakeModule:
+            def parameters(self):
+                yield FakeWeight()
+
+        class FakePipe:
+            transformer = FakeModule()
+
+        try:
+            image_service.ensure_bf16(FakePipe())
+            raise AssertionError("kept float32 Flux weights")
+        except RuntimeError as exc:
+            self.assertIn("cast to", str(exc))
+        with patch.object(image_service, "process_rss_mb", return_value=50000):
+            try:
+                image_service.ensure_rss()
+                raise AssertionError("kept Flux after RSS exceeded the limit")
+            except RuntimeError as exc:
+                self.assertIn("system memory", str(exc))
 
     def test_developer_mode_uses_smaller_drafts(self):
         from u1_dev import chat_alias, draft_count, enabled, image_size
-        with patch.dict(os.environ, {"U1_DEV": "1"}, clear=False):
+        with patch.dict(os.environ, {"U1_DEV": "1", "U1_DRAFT_COUNT": ""}, clear=False):
             self.assertTrue(enabled())
             self.assertEqual(chat_alias(), "Qwen2.5-7B-Instruct")
             self.assertEqual(image_size(), 512)
-            self.assertEqual(draft_count(), 1)
-        with patch.dict(os.environ, {"U1_DEV": "0"}, clear=False):
+            self.assertEqual(draft_count(), 3)
+        with patch.dict(os.environ, {"U1_DEV": "0", "U1_DRAFT_COUNT": ""}, clear=False):
             self.assertFalse(enabled())
             self.assertEqual(chat_alias(), "Qwen3-32B-Q4_K_M")
             self.assertEqual(image_size(), 896)
             self.assertEqual(draft_count(), 3)
+        from u1_dev import clamp_draft_count
+        self.assertEqual(clamp_draft_count(0), 1)
+        self.assertEqual(clamp_draft_count(9), 6)
 
     def test_source_image_stays_in_project_folders(self):
         from image_service import resolve_source_image
@@ -116,6 +163,18 @@ class Tests(unittest.TestCase):
             raise AssertionError("accepted a non-image source")
         except ValueError:
             pass
+
+    def test_interrupted_pipeline_jobs_are_failed_on_restart(self):
+        from pipeline_service import repair_interrupted_jobs
+        jobs = {
+            "a": {"state": "drafting"},
+            "b": {"state": "awaiting_approval"},
+            "c": {"state": "running"},
+        }
+        self.assertTrue(repair_interrupted_jobs(jobs))
+        self.assertEqual(jobs["a"]["state"], "failed")
+        self.assertEqual(jobs["b"]["state"], "awaiting_approval")
+        self.assertEqual(jobs["c"]["error"], "Interrupted by service shutdown")
 
     def test_lora_names_stay_local(self):
         from lora import resolve_lora, safe_lora_name

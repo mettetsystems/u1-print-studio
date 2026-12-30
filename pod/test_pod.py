@@ -79,6 +79,14 @@ class Tests(unittest.TestCase):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("pod-dev", makefile)
         self.assertIn("pod-build", makefile)
+        stop = (ROOT / "pod/stop.sh").read_text(encoding="utf-8")
+        self.assertIn("pipeline_service.py", stop)
+        self.assertIn("image_service.py", stop)
+        self.assertIn("gpu_coord.py", stop)
+        self.assertIn("8081", stop)
+        self.assertIn("Interrupted by service shutdown", stop)
+        self.assertIn("stop.sh", run)
+        self.assertIn("setsid", run)
         self.assertTrue((ROOT / "u1_dev.py").is_file())
         app = (ROOT / "pod/app.py").read_text(encoding="utf-8")
         self.assertIn("/download.zip", app)
@@ -99,14 +107,22 @@ class Tests(unittest.TestCase):
         html = (ROOT / "pod/index.html").read_text(encoding="utf-8")
         self.assertIn("Create project", html)
         self.assertIn("projectPickHeader", html)
+        self.assertIn("newProjectHeader", html)
+        self.assertIn("projectNameHeader", html)
         self.assertIn("Choose project", html)
         self.assertIn("pipelinePickHeader", html)
         self.assertIn("Pull parts into Agentic CAD", html)
         self.assertIn("Approve selected image and continue to 3D", html)
+        self.assertIn("Simple redraft", html)
+        self.assertIn("Full redraft", html)
+        self.assertIn("/simple-redraft", app)
         self.assertIn("Feedback for the agent", html)
         self.assertIn("No image selected", html)
         self.assertIn("draft_chosen", app)
         self.assertIn("draftGallery", html)
+        self.assertIn("Draft count", html)
+        self.assertIn("draftCount", html)
+        self.assertIn("/draft-count", app)
         self.assertIn("Flux LoRA", html)
         self.assertIn("Design request", html)
         self.assertIn("refine a part from the Image", html)
@@ -126,6 +142,15 @@ class Tests(unittest.TestCase):
         self.assertTrue((ROOT / "pod/artifacts.py").is_file())
         self.assertIn("job artifacts", skill)
         self.assertIn("Flux LoRA", skill)
+        self.assertIn("already working on a request", app)
+        self.assertIn("Wait for the current Flux draft", (ROOT / "pod/graph.py").read_text(encoding="utf-8"))
+        self.assertIn("agentBusy", html)
+        self.assertIn("pipeDraft", html)
+        self.assertIn("workProgress", html)
+        self.assertIn("downloadUrl", html)
+        self.assertIn("projectRel", html)
+        self.assertIn("/api/progress", app)
+        self.assertIn("callback_on_step_end", (ROOT / "image_service.py").read_text(encoding="utf-8"))
 
     def test_inspect_and_adjust_stl(self):
         import trimesh
@@ -336,6 +361,10 @@ class Tests(unittest.TestCase):
                 draft = folder / "draft.png"
                 draft.write_bytes(b"png")
                 record_draft(job_id, "pipe1", draft, "owl draft")
+                from memory import project_file
+                host_path = "/home/ojoseph/u1-print-studio/outputs/" + job_id + "/draft.png"
+                self.assertEqual(project_file(host_path), f"outputs/{job_id}/draft.png")
+                self.assertEqual(project_file("/app/outputs/" + job_id + "/draft.png"), f"outputs/{job_id}/draft.png")
                 listed = [item["path"] for item in list_downloads(job_id)]
                 self.assertIn(f"outputs/{job_id}/draft.png", listed)
                 self.assertNotIn("outputs/other-project.stl", listed)
@@ -343,6 +372,16 @@ class Tests(unittest.TestCase):
                 store.write(job_id, "file", "outputs/other-project.stl", "outputs/other-project.stl", exact=True)
                 listed = [item["path"] for item in list_downloads(job_id)]
                 self.assertNotIn("outputs/other-project.stl", listed)
+
+    def test_pipeline_busy_covers_in_flight_drafts(self):
+        try:
+            from graph import pipeline_busy
+        except ImportError:
+            self.skipTest("LangGraph is installed in the pod image")
+        self.assertTrue(pipeline_busy({"state": "queued"}))
+        self.assertTrue(pipeline_busy({"state": "drafting"}))
+        self.assertFalse(pipeline_busy({"state": "awaiting_approval"}))
+        self.assertFalse(pipeline_busy({"state": "failed"}))
 
     def test_discover_records_local_only(self):
         report = discover()

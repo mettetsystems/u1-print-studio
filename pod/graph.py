@@ -200,13 +200,26 @@ async def run_code_3d(state: JobState) -> JobState:
 
 
 def pipeline_request(path, payload=None, timeout=30):
+    from urllib.error import HTTPError
     from urllib.request import Request, urlopen
     base = os.environ.get("U1_PIPELINE_URL", "http://127.0.0.1:47833")
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(base + path, data=data, method="GET" if payload is None else "POST",
                   headers={"Content-Type": "application/json"})
-    with urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode())
+    try:
+        with urlopen(req, timeout=timeout) as response:
+            return json.loads(response.read().decode())
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("error") or detail
+        except json.JSONDecodeError:
+            pass
+        raise RuntimeError(detail or f"Pipeline request failed with HTTP {exc.code}") from exc
+
+
+def pipeline_busy(report):
+    return str((report or {}).get("state") or "") in {"queued", "drafting", "running"}
 
 
 async def wait_for_pipeline(key, wanted, store, job_id):
@@ -256,6 +269,8 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             "lora": review.get("lora") or "",
             "lora_scale": review.get("lora_scale") if review.get("lora_scale") is not None else 1.0,
             "lora_trigger": review.get("lora_trigger") or "",
+            "hold": True,
+            "count": review.get("draft_count") if review.get("draft_count") is not None else 3,
         }
         if review.get("review") == "awaiting_approval" and APPROVE_RE.search(prompt):
             if not review.get("draft_image"):
@@ -283,6 +298,16 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                     "reply": "Approved the Flux draft. TripoSR and PartCrafter finished. Pull the parts into Agentic CAD to refine them."}
         if review.get("review") == "awaiting_approval":
             selected = review.get("draft_image") if review.get("draft_chosen") else ""
+            key = review.get("pipeline_id")
+            current = pipeline_request(f"/jobs/{key}") if key else {}
+            if pipeline_busy(current):
+                return {
+                    "stage": "await_review",
+                    "pipeline": current,
+                    "files": state.get("files") or [],
+                    "error": "",
+                    "reply": "A Flux draft is already running for this project. Wait for it to finish, then send feedback again.",
+                }
             append_feedback(job_id, prompt)
             brief = draft_brief(
                 read_text(job_id, "request.txt") or prompt,
@@ -291,7 +316,6 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 packet=context_packet(job_id, query=prompt),
             )
             record_brief(job_id, brief)
-            key = review.get("pipeline_id")
             redraft = {
                 "brief": brief,
                 "feedback": prompt,
@@ -301,7 +325,19 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             if selected:
                 redraft["image"] = selected
                 redraft["strength"] = 0.62
-            pipeline_request(f"/jobs/{key}/redraft", redraft)
+            try:
+                pipeline_request(f"/jobs/{key}/redraft", redraft)
+            except RuntimeError as exc:
+                if "Wait for the current Flux draft" in str(exc) or "already running" in str(exc).lower():
+                    current = pipeline_request(f"/jobs/{key}") if key else current
+                    return {
+                        "stage": "await_review",
+                        "pipeline": current,
+                        "files": state.get("files") or [],
+                        "error": "",
+                        "reply": "A Flux draft is already running for this project. Wait for it to finish, then send feedback again.",
+                    }
+                raise
             report = await wait_for_pipeline(key, {"awaiting_approval"}, store, job_id)
             if report.get("state") != "awaiting_approval":
                 raise RuntimeError(report.get("error") or "Flux redraft failed")

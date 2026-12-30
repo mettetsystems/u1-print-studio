@@ -280,7 +280,7 @@ def _start_qwen():
     env = os.environ.copy()
     env.update(meta.get("env") or {})
     log = Path("/tmp/u1-vllm.log")
-    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log.open("a"), stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
     LLAMA_PID.write_text(str(proc.pid), encoding="utf-8")
     VLLM_PID.write_text(str(proc.pid), encoding="utf-8")
     deadline = time.time() + WAKE_WAIT

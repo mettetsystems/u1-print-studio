@@ -152,6 +152,10 @@ def stop_local_model():
         try:
             pid = int(path.read_text(encoding="utf-8").strip())
             os.kill(pid, 15)
+            try:
+                os.killpg(pid, 15)
+            except Exception:
+                pass
         except Exception:
             pass
         path.unlink(missing_ok=True)
@@ -184,7 +188,7 @@ def start_llama(gpu, gguf):
         "--sleep-idle-seconds", os.environ.get("U1_LLAMA_SLEEP_IDLE", "5"),
     ]
     LOG.write_text("", encoding="utf-8")
-    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=LOG.open("a"), stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=LOG.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
     PIDFILE.write_text(str(proc.pid), encoding="utf-8")
     LLAMA_PID.write_text(str(proc.pid), encoding="utf-8")
     LLAMA_META.write_text(json.dumps({
@@ -239,7 +243,7 @@ def start_vllm(gpu, gguf):
     ]
     env["VLLM_SERVER_DEV_MODE"] = "1"
     LOG.write_text("", encoding="utf-8")
-    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=LOG.open("a"), stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=LOG.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
     PIDFILE.write_text(str(proc.pid), encoding="utf-8")
     for _ in range(180):
         if vllm_ready():

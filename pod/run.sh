@@ -13,10 +13,13 @@ fi
 if [[ "${U1_DEV:-}" == "1" ]]; then
   export U1_DEV=1
   export U1_IMAGE_SIZE="${U1_IMAGE_SIZE:-512}"
-  export U1_DRAFT_COUNT="${U1_DRAFT_COUNT:-1}"
+  export U1_DRAFT_COUNT="${U1_DRAFT_COUNT:-3}"
   export U1_LLAMA_CTX="${U1_LLAMA_CTX:-4096}"
-  echo "Developer mode: Qwen2.5-7B-Instruct, 512 px Flux drafts, one image per draft"
+  echo "Developer mode: Qwen2.5-7B-Instruct, 512 px Flux drafts, 3 images per draft"
 fi
+
+echo "Stopping leftover studio services before start"
+bash "$ROOT/pod/stop.sh"
 
 echo "Preparing the pod sandbox for a local model or a frontier model"
 python3 "$ROOT/pod/model_boot.py"
@@ -57,18 +60,30 @@ if endpoint:
 print(sandbox_data.get("mode") or "unknown")
 PY
 
-if ! curl -sf "http://127.0.0.1:${U1_PIPELINE_PORT:-47833}/status" >/dev/null; then
-  python3 "$ROOT/pipeline_service.py" >/tmp/u1-pipeline.log 2>&1 &
-  echo $! > /tmp/u1-pipeline.pid
-fi
-if ! curl -sf "http://127.0.0.1:${U1_IMAGE_PORT:-47834}/status" >/dev/null; then
-  python3 "$ROOT/image_service.py" >/tmp/u1-image.log 2>&1 &
-  echo $! > /tmp/u1-image.pid
-fi
-if ! curl -sf "http://127.0.0.1:${U1_GPU_PORT:-47835}/status" >/dev/null; then
-  python3 "$ROOT/gpu_coord.py" >/tmp/u1-gpu-coord.log 2>&1 &
-  echo $! > /tmp/u1-gpu-coord.pid
-fi
+start_service() {
+  local url="$1" pidfile="$2" logfile="$3" script="$4"
+  if curl -sf "$url" >/dev/null; then
+    return 0
+  fi
+  if [[ -f "$pidfile" ]]; then
+    kill "$(tr -d '[:space:]' < "$pidfile")" >/dev/null 2>&1 || true
+    rm -f "$pidfile"
+  fi
+  setsid python3 "$ROOT/$script" >"$logfile" 2>&1 < /dev/null &
+  echo $! > "$pidfile"
+  for _ in $(seq 1 50); do
+    if curl -sf "$url" >/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "Service $script did not become ready. See $logfile" >&2
+  return 1
+}
+
+start_service "http://127.0.0.1:${U1_PIPELINE_PORT:-47833}/status" /tmp/u1-pipeline.pid /tmp/u1-pipeline.log pipeline_service.py
+start_service "http://127.0.0.1:${U1_IMAGE_PORT:-47834}/status" /tmp/u1-image.pid /tmp/u1-image.log image_service.py
+start_service "http://127.0.0.1:${U1_GPU_PORT:-47835}/status" /tmp/u1-gpu-coord.pid /tmp/u1-gpu-coord.log gpu_coord.py
 
 if command -v podman >/dev/null; then
   podman pod rm -f "$POD" >/dev/null 2>&1 || true

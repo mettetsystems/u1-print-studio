@@ -103,13 +103,11 @@ pod: ## Start the disconnected local skill pod
 pod-dev: ## Start the pod with smaller developer models that fit beside a rebuild
 	U1_DEV=1 bash pod/run.sh
 
-pod-build: ## Rebuild the pod image after stopping local GPU models
+pod-build: ## Rebuild the pod image after stopping the pod and local studio services
 	bash pod/stop.sh
-	-pkill -f 'llama serve' >/dev/null 2>&1 || true
-	-pkill -f 'python3 image_service.py' >/dev/null 2>&1 || true
 	podman build -t localhost/u1-design-local:offline -f pod/Containerfile .
 
-pod-stop: ## Stop the local skill pod
+pod-stop: ## Stop the pod, Qwen, Flux, pipeline and GPU coordinator
 	bash pod/stop.sh
 
 test-pod: ## Check local discovery, skill packaging and MCP inventory

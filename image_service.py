@@ -33,9 +33,52 @@ STATE = {
     "model": MODEL,
     "lora": "",
     "lora_scale": 1.0,
+    "steps": 0,
+}
+PROGRESS = {
+    "phase": "idle",
+    "step": 0,
+    "steps": 0,
+    "percent": 0,
+    "message": "Idle",
 }
 PIPE = None
+IMG_PIPE = None
 VLLM_PROC = None
+LOAD_HOST_MB = int(os.environ.get("U1_FLUX_LOAD_HOST_MB", "28000"))
+GEN_HOST_MB = int(os.environ.get("U1_FLUX_GEN_HOST_MB", "4096"))
+HOLD_HOST_MB = int(os.environ.get("U1_FLUX_HOLD_HOST_MB", "6144"))
+RSS_LIMIT_MB = int(os.environ.get("U1_FLUX_RSS_MB", "42000"))
+
+
+def set_progress(phase, step=0, steps=0, message=""):
+    total = int(steps or 0)
+    current = int(step or 0)
+    if phase == "idle":
+        percent = 0
+    elif total:
+        percent = max(0, min(99, int(100 * current / total)))
+    elif phase == "loading":
+        percent = 8
+    elif phase == "unloading":
+        percent = 96
+    else:
+        percent = 20
+    PROGRESS.update({
+        "phase": phase,
+        "step": current,
+        "steps": total,
+        "percent": percent,
+        "message": message or phase,
+    })
+    STATE["steps"] = total
+
+
+def on_flux_step(pipe, step, timestep, callback_kwargs):
+    total = int(STATE.get("steps") or 0)
+    current = int(step) + 1
+    set_progress("generating", current, total, f"Flux step {current}/{total or '?'}")
+    return callback_kwargs
 
 
 def vllm_bin():
@@ -93,6 +136,7 @@ def status():
         "lora_scale": STATE.get("lora_scale", 1.0),
         "loras": list_loras(),
         "last_error": STATE["last_error"],
+        "progress": dict(PROGRESS),
         "endpoint": f"http://{HOST}:{PORT}",
         "vllm": vllm_url() if STATE["backend"] == "vllm" else "",
     }
@@ -120,6 +164,7 @@ def start_vllm():
         env=env,
         stdout=log.open("a"),
         stderr=subprocess.STDOUT,
+        start_new_session=True,
     )
     for _ in range(120):
         if vllm_ready():
@@ -158,6 +203,110 @@ def vllm_wake():
         except Exception:
             continue
     raise RuntimeError("vLLM wake request failed")
+
+
+def host_memory():
+    info = {}
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        key, raw = line.split(":", 1)
+        info[key] = int(raw.strip().split()[0])
+    return {
+        "available_mb": info.get("MemAvailable", 0) // 1024,
+        "swap_free_mb": info.get("SwapFree", 0) // 1024,
+    }
+
+
+def ensure_memory(need_load=False):
+    mem = host_memory()
+    need = LOAD_HOST_MB if need_load else GEN_HOST_MB
+    if mem["available_mb"] < need:
+        raise RuntimeError(
+            f"Not enough system memory for Flux ({mem['available_mb']} MB free, {need} MB required). "
+            "Wait for the current draft to finish, then retry."
+        )
+    return mem
+
+
+def reclaim_cuda():
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def release_offload(pipe):
+    if pipe is None:
+        return
+    for name in ("maybe_free_model_hooks", "remove_all_hooks"):
+        method = getattr(pipe, name, None)
+        if method is None:
+            continue
+        try:
+            method()
+        except Exception:
+            pass
+
+
+def arm_offload(pipe):
+    if pipe is None:
+        return pipe
+    hooks = getattr(pipe, "_all_hooks", None) or []
+    if not hooks:
+        pipe.enable_model_cpu_offload()
+    if getattr(pipe, "vae", None) is not None:
+        pipe.vae.enable_tiling()
+    return pipe
+
+
+def process_rss_mb():
+    for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) // 1024
+    return 0
+
+
+def pipeline_dtype(pipe):
+    if pipe is None:
+        return None
+    for name in ("transformer", "vae", "text_encoder_2", "text_encoder"):
+        module = getattr(pipe, name, None)
+        if module is None:
+            continue
+        try:
+            return next(module.parameters()).dtype
+        except (StopIteration, AttributeError):
+            continue
+    return None
+
+
+def ensure_bf16(pipe):
+    import torch
+    dtype = pipeline_dtype(pipe)
+    if dtype is not None and dtype != torch.bfloat16:
+        raise RuntimeError(f"Flux weights were cast to {dtype} and were unloaded to protect system memory")
+    return pipe
+
+
+def ensure_rss():
+    rss = process_rss_mb()
+    if rss > RSS_LIMIT_MB:
+        raise RuntimeError(f"Flux used {rss} MB of system memory and was unloaded")
+    return rss
+
+
+def memory_failure(exc):
+    text = str(exc).lower()
+    return isinstance(exc, MemoryError) or "out of memory" in text or ("cuda" in text and "memory" in text)
 
 
 def clear_lora(pipe):
@@ -202,13 +351,11 @@ def load_diffusers(lora="", scale=1.0):
         from diffusers import FluxPipeline
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available for the image endpoint")
+        ensure_memory(need_load=True)
+        set_progress("loading", 0, 0, "Loading Flux")
         pipe = FluxPipeline.from_pretrained(MODEL, torch_dtype=torch.bfloat16)
-        if dev_enabled():
-            pipe.enable_sequential_cpu_offload()
-        else:
-            pipe.enable_model_cpu_offload()
-        pipe.vae.enable_tiling()
-        PIPE = pipe
+        PIPE = ensure_bf16(arm_offload(pipe))
+        ensure_rss()
     apply_lora(PIPE, lora, scale)
     STATE["loaded"] = True
     STATE["sleeping"] = False
@@ -216,24 +363,58 @@ def load_diffusers(lora="", scale=1.0):
 
 
 def unload_diffusers():
-    global PIPE
-    pipe = PIPE
+    global PIPE, IMG_PIPE
+    pipes = [IMG_PIPE, PIPE]
     PIPE = None
+    IMG_PIPE = None
     STATE["loaded"] = False
     STATE["sleeping"] = True
     STATE["lora"] = ""
     STATE["lora_scale"] = 1.0
-    if pipe is not None:
+    set_progress("unloading", 0, 0, "Unloading Flux")
+    for pipe in pipes:
+        if pipe is None:
+            continue
+        release_offload(pipe)
         clear_lora(pipe)
+        for name in list(getattr(pipe, "components", {}) or {}):
+            try:
+                setattr(pipe, name, None)
+            except Exception:
+                pass
         del pipe
-    gc.collect()
-    try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.ipc_collect()
-    except Exception:
-        pass
+    reclaim_cuda()
+    set_progress("idle", 0, 0, "Idle")
+
+
+def txt2img_pipeline():
+    if IMG_PIPE is not None:
+        release_offload(IMG_PIPE)
+    return arm_offload(PIPE)
+
+
+def img2img_pipeline():
+    # ComfyUI Flux img2img keeps one loaded model, VAE-encodes the source image,
+    # then samples with denoise. Build the img2img wrapper from those same modules
+    # and never recast or reload the weights.
+    global IMG_PIPE
+    from diffusers import FluxImg2ImgPipeline
+    release_offload(PIPE)
+    if IMG_PIPE is None:
+        IMG_PIPE = FluxImg2ImgPipeline(
+            scheduler=PIPE.scheduler,
+            vae=PIPE.vae,
+            text_encoder=PIPE.text_encoder,
+            tokenizer=PIPE.tokenizer,
+            text_encoder_2=PIPE.text_encoder_2,
+            tokenizer_2=PIPE.tokenizer_2,
+            transformer=PIPE.transformer,
+            image_encoder=getattr(PIPE, "image_encoder", None),
+            feature_extractor=getattr(PIPE, "feature_extractor", None),
+        )
+    pipe = ensure_bf16(arm_offload(IMG_PIPE))
+    ensure_rss()
+    return pipe
 
 
 def load(lora="", scale=1.0):
@@ -265,6 +446,7 @@ def generate_vllm(prompt, dest, system=None, seed=42):
         "seed": int(seed),
         "n": 1,
     }
+    set_progress("generating", 0, 0, "Generating Flux image")
     data = http_json(vllm_url("/v1/images/generations"), body, timeout=600)
     item = (data.get("data") or [{}])[0]
     raw = item.get("b64_json")
@@ -298,15 +480,19 @@ def resolve_source_image(value):
 
 def generate_diffusers(prompt, dest, system=None, seed=42):
     import torch
-    image = PIPE(
+    steps = 4
+    pipe = txt2img_pipeline()
+    set_progress("generating", 0, steps, f"Flux step 0/{steps}")
+    image = pipe(
         image_prompt(prompt, system),
         negative_prompt=IMAGE_NEGATIVE,
         width=image_size(),
         height=image_size(),
         guidance_scale=0.0,
-        num_inference_steps=4,
+        num_inference_steps=steps,
         max_sequence_length=256,
         generator=torch.Generator("cpu").manual_seed(int(seed)),
+        callback_on_step_end=on_flux_step,
     ).images[0]
     image.save(dest)
     return {
@@ -320,11 +506,12 @@ def generate_diffusers(prompt, dest, system=None, seed=42):
 
 def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     import torch
-    from diffusers import FluxImg2ImgPipeline
     from PIL import Image
     size = image_size()
     init = Image.open(source).convert("RGB").resize((size, size))
-    pipe = FluxImg2ImgPipeline.from_pipe(PIPE)
+    pipe = img2img_pipeline()
+    steps = 8
+    set_progress("generating", 0, steps, f"Flux step 0/{steps}")
     image = pipe(
         image_prompt(prompt, system),
         image=init,
@@ -332,9 +519,10 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
         width=size,
         height=size,
         guidance_scale=0.0,
-        num_inference_steps=8,
+        num_inference_steps=steps,
         max_sequence_length=256,
         generator=torch.Generator("cpu").manual_seed(int(seed)),
+        callback_on_step_end=on_flux_step,
     ).images[0]
     image.save(dest)
     return {
@@ -348,7 +536,7 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     }
 
 
-def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62):
+def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62, hold=False):
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     text = str(prompt or "")
@@ -356,21 +544,40 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     if cue:
         text = f"{cue}, {text}".strip(", ")
     source = resolve_source_image(image)
-    from gpu_coord import occupy
-    with occupy("flux"):
+    from gpu_coord import claim, release
+    claim("flux")
+    held = False
+    try:
+        ensure_memory(need_load=PIPE is None)
         if source or lora:
             STATE["backend"] = "diffusers"
             load_diffusers(lora, scale)
         else:
             load(lora, scale)
+        if source:
+            result = generate_img2img(text, dest, source, system, seed, strength)
+        elif STATE["backend"] == "vllm":
+            result = generate_vllm(text, dest, system, seed)
+        else:
+            result = generate_diffusers(text, dest, system, seed)
+        reclaim_cuda()
+        ensure_bf16(IMG_PIPE or PIPE)
+        ensure_rss()
+        if hold and host_memory()["available_mb"] >= HOLD_HOST_MB:
+            held = True
+            return result
+        unload()
+        return result
+    except Exception as exc:
         try:
-            if source:
-                return generate_img2img(text, dest, source, system, seed, strength)
-            if STATE["backend"] == "vllm":
-                return generate_vllm(text, dest, system, seed)
-            return generate_diffusers(text, dest, system, seed)
-        finally:
             unload()
+        except Exception:
+            pass
+        if memory_failure(exc):
+            raise RuntimeError("Flux ran out of memory and was unloaded. Retry the draft.") from exc
+        raise
+    finally:
+        release("" if held else "qwen")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -385,8 +592,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/status":
-            self._send(status())
+        if path in {"/status", "/progress"}:
+            self._send(status() if path == "/status" else {"progress": dict(PROGRESS), "busy": STATE["busy"]})
             return
         if path == "/loras":
             self._send({"loras": list_loras()})
@@ -438,6 +645,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("lora_trigger") or "",
                     payload.get("image") or payload.get("source") or "",
                     payload.get("strength", 0.62),
+                    bool(payload.get("hold")),
                 )
                 result.update(status())
                 self._send(result)
@@ -457,6 +665,20 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+def stop_image_children(*_args):
+    proc = VLLM_PROC
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
+    import signal
+    signal.signal(signal.SIGTERM, stop_image_children)
+    signal.signal(signal.SIGINT, stop_image_children)
     print(f"U1 image endpoint http://{HOST}:{PORT} backend={choose_backend()}", flush=True)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

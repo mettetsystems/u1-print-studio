@@ -64,17 +64,34 @@ def safe_text(text, limit=1200):
 
 
 def project_file(path):
-    raw = Path(str(path))
+    raw_text = str(path or "").strip().replace("\\", "/")
+    if not raw_text:
+        return None
+    rel = ""
+    if raw_text.startswith("outputs/") or raw_text.startswith("inputs/"):
+        rel = raw_text
+    else:
+        for prefix in ("outputs/", "inputs/"):
+            marker = "/" + prefix
+            if marker in raw_text:
+                rel = prefix + raw_text.split(marker, 1)[1]
+                break
+    if rel:
+        parts = Path(rel).parts
+        if ".." in parts or not parts or parts[0] not in {"inputs", "outputs"}:
+            return None
+        return str(Path(*parts))
+    raw = Path(raw_text)
     root = project_root()
     target = raw if raw.is_absolute() else (root / raw)
     try:
         resolved = target.resolve()
-        rel = resolved.relative_to(root)
+        found = resolved.relative_to(root)
     except (OSError, ValueError):
         return None
-    if not rel.parts or rel.parts[0] not in {"inputs", "outputs"}:
+    if not found.parts or found.parts[0] not in {"inputs", "outputs"}:
         return None
-    return str(rel)
+    return str(found)
 
 
 class MemoryStore:

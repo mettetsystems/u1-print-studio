@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from gpu_assign import assign, route, visible
-from u1_dev import draft_count
+from u1_dev import clamp_draft_count, draft_count
 from pipeline import ROOT, export, source
 
 
@@ -117,7 +117,7 @@ def image_endpoint():
     return os.environ.get("U1_IMAGE_URL", "http://127.0.0.1:47834")
 
 
-def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.62):
+def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.62, hold=False):
     python = ROOT / ".text/bin/python"
     if not python.is_file():
         raise RuntimeError("Run make setup-text first")
@@ -133,6 +133,7 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         "lora_trigger": lora_trigger or "",
         "image": image or "",
         "strength": float(strength if strength is not None else 0.62),
+        "hold": bool(hold),
     }).encode()
     try:
         from urllib.error import HTTPError, URLError
@@ -345,8 +346,8 @@ def project_outputs(job_id=""):
     return folder
 
 
-def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.62):
-    count = draft_count() if count is None else count
+def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.62, hold=False):
+    count = draft_count() if count is None else clamp_draft_count(count)
     if not (ROOT / ".text/bin/python").is_file():
         raise RuntimeError("Run make setup-text first")
     folder = project_outputs(job_id) / uuid4().hex
@@ -366,6 +367,7 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
             lora_trigger=lora_trigger,
             image=image,
             strength=strength,
+            hold=hold,
         )
         images.append(str(image_path))
     report = {

@@ -86,11 +86,27 @@ def read_text(job_id, name):
     return path.read_text(encoding="utf-8").strip()
 
 
+def normalize_draft_paths(state):
+    image = project_file(state.get("draft_image")) or ""
+    images = []
+    for item in list(state.get("draft_images") or []):
+        rel = project_file(item)
+        if rel and rel not in images:
+            images.append(rel)
+    if image and image not in images:
+        images.insert(0, image)
+    state = dict(state)
+    if image:
+        state["draft_image"] = image
+    state["draft_images"] = images
+    return state
+
+
 def load_state(job_id):
     path = job_dir(job_id) / "state.json"
     if not path.is_file():
         return {"job_id": job_id, "review": "idle"}
-    return json.loads(path.read_text(encoding="utf-8"))
+    return normalize_draft_paths(json.loads(path.read_text(encoding="utf-8")))
 
 
 def save_state(job_id, **fields):
@@ -186,7 +202,9 @@ def record_draft(job_id, pipeline_id, image_path, brief, seed=42, images=None):
         rel = project_file(item)
         if rel and rel not in rels:
             rels.append(rel)
-    rel = rels[0] if rels else (project_file(image_path) or str(image_path))
+    rel = rels[0] if rels else (project_file(image_path) or "")
+    if not rel:
+        raise ValueError("Flux draft image must stay under inputs/ or outputs/")
     store = open_store()
     for path in rels:
         store.write(job_id, "file", path, path, exact=True)
@@ -235,6 +253,18 @@ def set_lora(job_id, name="", scale=1.0, trigger=""):
     store = open_store()
     store.write(job_id, "decision", "flux_lora", clean or "none", exact=True)
     return save_state(job_id, lora=clean, lora_scale=weight, lora_trigger=cue)
+
+
+def set_draft_count(job_id, count=3):
+    import sys
+    root = project_root()
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from u1_dev import clamp_draft_count
+    value = clamp_draft_count(count)
+    store = open_store()
+    store.write(job_id, "decision", "draft_count", str(value), exact=True)
+    return save_state(job_id, draft_count=value)
 
 
 def set_recon(job_id, backend="triposr"):
@@ -301,6 +331,7 @@ def context_packet(job_id, query=""):
         f"Review state: {state.get('review') or 'idle'}",
         f"Pipeline job: {state.get('pipeline_id') or 'none'}",
         f"Selected pipeline: {state.get('pipeline_choice') or 'unset'}",
+        f"Draft count: {state.get('draft_count') if state.get('draft_count') is not None else 3}",
         f"Flux LoRA: {state.get('lora') or 'none'}",
         f"LoRA strength: {state.get('lora_scale') if state.get('lora') else 'n/a'}",
         f"LoRA trigger: {state.get('lora_trigger') or 'none'}",
