@@ -93,7 +93,7 @@ Unless the user has already decided for this task, ask once “How should I hand
 
 ## Reference and reconstruction
 
-For optional reconstruction of decorative objects describe one isolated object, matte contrasting material, even light, full silhouette, three-quarter view, simple background, thick separated features and no text or props. Inspect a PNG before reconstructing. Reject cropped bases, disconnected details and ambiguous overlaps. For existing images use a filename under `inputs/`. Inspect report.json, dimensions and the inferred back side. A single view cannot establish hidden geometry. If local reconstruction weights are not mounted, stay with CAD or Blender and say so.
+For optional reconstruction of decorative objects describe one isolated object, matte contrasting material, even light, full silhouette, three-quarter view, simple background, thick separated features and no text or props. If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, the Flux draft must show a T-pose from the front or only a slight three-quarter view, with both arms extended straight out to the sides at shoulder height and accessories kept away from the body. Inspect a PNG before reconstructing. Reject cropped bases, disconnected details and ambiguous overlaps. For existing images use a filename under `inputs/`. Inspect report.json, dimensions and the inferred back side. A single view cannot establish hidden geometry. If local reconstruction weights are not mounted, stay with CAD or Blender and say so.
 
 ## Mechanical design
 

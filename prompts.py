@@ -28,6 +28,7 @@ CHAT_SYSTEM = """You are the local U1 design assistant. Optimize every answer fo
 - Prefer one isolated subject with a clear silhouette, thick joined features, a stable base, and no text, props or scenery.
 - Name likely part splits, joint locations, motion axes and mating dimensions before describing decoration.
 - For image prompts, write a reconstruction-ready view: one centered subject, three-quarter, full object in frame, matte surfaces, plain neutral background, soft even light, no hard shadows, rim light or colored gels.
+- If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, the Flux image must show a T-pose from the front or only a slight three-quarter view: standing upright, both arms extended straight out to the sides at shoulder height, legs straight and slightly apart, full body in frame. Keep weapons, capes, wings, shields, packs and other accessories away from the body with visible gaps.
 - For code-to-3D, keep units in millimeters, closed solids, and editable source.
 - Read the job memory summary first. Reuse stored dimensions, constraints, tool results and accepted decisions.
 - Write new decisions, dimensions, files, rejections and open questions back to memory.
@@ -42,6 +43,7 @@ CHAT_SYSTEM = """You are the local U1 design assistant. Optimize every answer fo
 # Default Flux / reconstruction brief. Same rule: the literal is the prompt.
 IMAGE_SYSTEM = """Create one reconstruction-ready reference image for a later 3D printable model.
 Show a single centered subject, the full object in frame with no cropped parts, three-quarter view, matte contrasting material, thick separated features, and a stable base.
+If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, generate it in a T-pose from the front or only a slight three-quarter view: standing upright, both arms extended straight out to the sides at shoulder height, legs straight and slightly apart, full body visible. Keep weapons, capes, wings, shields, packs and other accessories away from the body with visible gaps. Do not use an action pose, A-pose, sitting pose or arms at the sides.
 Use a plain neutral background and soft even studio lighting with readable form shading.
 No hard shadows, rim light, colored gels, dramatic lighting, text, labels, borders, collage, extra objects or busy scenery.
 """
@@ -50,6 +52,7 @@ No hard shadows, rim light, colored gels, dramatic lighting, text, labels, borde
 # already saw, and applies only the requested revision.
 IMAGE_REDRAFT = """Revise the selected reference image for a later 3D printable model.
 Keep the same subject identity, silhouette, viewpoint, framing, plain neutral background, and soft even lighting unless the revision asks to change them.
+If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, keep it in a T-pose from the front or only a slight three-quarter view, with both arms extended straight out to the sides at shoulder height and accessories kept away from the body.
 Apply only the requested change. Keep the full object in frame with no cropped parts.
 No hard shadows, rim light, colored gels, text, collage, or extra objects.
 """
@@ -64,8 +67,48 @@ REDRAFT_KEEP = (
 IMAGE_NEGATIVE = (
     "cropped, close-up, text, watermark, label, border, collage, multiple objects, "
     "busy background, harsh shadow, rim light, colored gel, dramatic lighting, "
-    "transparent parts, thin wires, floating fragments"
+    "transparent parts, thin wires, floating fragments, action pose, A-pose, "
+    "arms at sides, sitting pose, crouching, accessories overlapping the body, "
+    "weapon across the chest, cape wrapped around the torso"
 )
+
+# Extra T-pose clause appended when the subject brief looks humanoid.
+HUMANOID_TPOSE = (
+    "The humanoid figure must be in a T-pose from the front or only a slight "
+    "three-quarter view: standing upright, both arms extended straight out to "
+    "the sides at shoulder height, legs straight and slightly apart, full body "
+    "in frame. Keep weapons, capes, wings, shields, packs and other accessories "
+    "away from the body with visible gaps."
+)
+
+# Whole-word cues that a Flux brief is a humanoid figure rather than a prop
+# or animal. "figurine" alone is not enough, so an owl figurine stays posed
+# as a bird.
+HUMANOID_MARKERS = (
+    "humanoid", "humanoids", "human", "humans", "anthropomorphic",
+    "action figure", "action figures", "human-shaped", "person", "people",
+    "man", "woman", "boy", "girl", "knight", "soldier", "warrior",
+    "superhero", "android", "cyborg", "mecha", "robot figure",
+)
+
+
+def looks_humanoid(text):
+    """True when a Flux brief names a human, humanoid or human-shaped figure.
+
+    Inputs: subject text.
+    Outputs: bool.
+    Side effects: none.
+    """
+    lowered = " ".join(str(text or "").lower().split())
+    if not lowered:
+        return False
+    padded = f" {lowered} "
+    for marker in HUMANOID_MARKERS:
+        if f" {marker} " in padded or lowered.startswith(marker + " ") or lowered.endswith(" " + marker) or lowered == marker:
+            return True
+        if " " in marker and marker in lowered:
+            return True
+    return False
 
 
 def image_prompt(user_prompt, system=None, redraft=False):
@@ -74,7 +117,8 @@ def image_prompt(user_prompt, system=None, redraft=False):
     Inputs: user_prompt (str); optional system override (str); redraft True
     selects IMAGE_REDRAFT when system is empty, and appends REDRAFT_KEEP
     to a custom style prefix. When system is None or empty after strip,
-    IMAGE_SYSTEM is used for a new draft.
+    IMAGE_SYSTEM is used for a new draft. Humanoid briefs also receive
+    the T-pose clause.
     Outputs: str of the form "<system> Subject: <brief>".
     Side effects: none. Raises ValueError if the brief is empty.
     """
@@ -89,6 +133,10 @@ def image_prompt(user_prompt, system=None, redraft=False):
             prefix = f"{prefix} {REDRAFT_KEEP}"
     else:
         prefix = (IMAGE_REDRAFT if redraft else IMAGE_SYSTEM).strip()
+    if looks_humanoid(brief) and HUMANOID_TPOSE.lower() not in brief.lower():
+        brief = f"{brief}. {HUMANOID_TPOSE}"
+        if HUMANOID_TPOSE.lower() not in prefix.lower():
+            prefix = f"{prefix} {HUMANOID_TPOSE}"
     return f"{prefix} Subject: {brief}"
 
 

@@ -169,15 +169,15 @@ def served_chat_model(base=None):
     return "local"
 
 
-def llama_props(base=None):
+def llama_props(base=None, timeout=5):
     """llama.cpp /props document, or {} if the endpoint is not llama.cpp.
 
-    Inputs: optional base URL.
+    Inputs: optional base URL and timeout seconds.
     Outputs: dict.
     Side effects: HTTP GET.
     """
     try:
-        return http_json((base or model_url()) + "/props", timeout=5)
+        return http_json((base or model_url()) + "/props", timeout=timeout)
     except Exception:
         return {}
 
@@ -187,15 +187,15 @@ def qwen_runtime(base=None):
 
     Inputs: optional base URL.
     Outputs: "llama.cpp", "vllm", or "".
-    Side effects: several /props probes, /proc cmdline read, health checks.
+    Side effects: /props probe, /proc cmdline read, health checks.
     llama.cpp is recognized by is_sleeping or model_path in /props.
+    A closed chat port with no saved pid returns immediately so Firefox
+    progress polls are not stalled by retry sleeps.
     """
     base = base or model_url()
-    for _ in range(4):
-        props = llama_props(base)
-        if "is_sleeping" in props or props.get("model_path"):
-            return "llama.cpp"
-        time.sleep(0.2)
+    props = llama_props(base, timeout=0.6)
+    if "is_sleeping" in props or props.get("model_path"):
+        return "llama.cpp"
     pid = _find_llama_pid()
     if pid:
         try:
@@ -206,6 +206,11 @@ def qwen_runtime(base=None):
             return "llama.cpp"
         if "vllm" in cmd:
             return "vllm"
+        # The process is still coming up. Give /props a short second chance.
+        time.sleep(0.2)
+        props = llama_props(base, timeout=0.6)
+        if "is_sleeping" in props or props.get("model_path"):
+            return "llama.cpp"
     if _reachable(base + "/health") or _reachable(base + "/v1/models"):
         return "vllm"
     return ""
@@ -254,7 +259,15 @@ def status():
     """
     base = model_url()
     image = image_status()
-    sleeping = qwen_sleeping(base)
+    runtime = qwen_runtime(base)
+    ready = bool(runtime) and (_reachable(base + "/health") or _reachable(base + "/v1/models"))
+    if runtime == "llama.cpp":
+        sleeping = bool(llama_props(base, timeout=0.8).get("is_sleeping"))
+    elif runtime == "vllm":
+        sleeping = qwen_sleeping(base)
+    else:
+        sleeping = True
+        ready = False
     owner = _read_state().get("owner") or ("qwen" if not sleeping else "idle")
     if image.get("loaded"):
         owner = "flux"
@@ -263,9 +276,9 @@ def status():
         "owner": owner,
         "qwen": {
             "url": base,
-            "runtime": qwen_runtime(base),
+            "runtime": runtime,
             "sleeping": sleeping,
-            "ready": _reachable(base + "/health") or _reachable(base + "/v1/models"),
+            "ready": ready,
         },
         "flux": {
             "loaded": bool(image.get("loaded")),

@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from gpu_assign import assign, find_5090, route, sufficient
 from mini_pipeline import craft_pipeline, status
-from prompts import catalog, chat_system, image_prompt, image_redraft_prompt
+from prompts import catalog, chat_system, image_prompt, image_redraft_prompt, looks_humanoid
 import image_service
 
 
@@ -119,10 +119,22 @@ class Tests(unittest.TestCase):
         text = image_prompt("a small owl figurine")
         self.assertIn("Subject: a small owl figurine", text)
         self.assertIn("rim light", text)
+        self.assertNotIn("T-pose", text.split("Subject:", 1)[-1])
+        self.assertFalse(looks_humanoid("a small owl figurine"))
+        human = image_prompt("a 7 inch humanoid knight")
+        self.assertTrue(looks_humanoid("a 7 inch humanoid knight"))
+        self.assertIn("T-pose", human)
+        self.assertIn("arms extended straight out", human)
+        self.assertIn("slight three-quarter", human)
+        self.assertIn("accessories away from the body", human)
         redraft = image_redraft_prompt("a small owl figurine. Apply this revision: rounder ears")
         self.assertIn("Subject: a small owl figurine. Apply this revision: rounder ears", redraft)
         self.assertIn("silhouette", redraft)
         self.assertIn("viewpoint", redraft)
+        human_redraft = image_redraft_prompt("revise the humanoid knight armor")
+        self.assertIn("T-pose", human_redraft)
+        self.assertIn("T-pose", prompts["image"])
+        self.assertIn("T-pose", prompts["chat"])
         self.assertIn("millimeters", chat_system("skill body"))
 
     def test_gpu_coordinator_hands_off_qwen_and_flux(self):

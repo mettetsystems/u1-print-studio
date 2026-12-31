@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
@@ -94,37 +95,74 @@ def load_servers():
     return servers
 
 
-async def list_mcp_tools():
+# Status polls reuse this inventory so Firefox tabs do not start every MCP
+# server every five seconds. Chat still asks for a fresh listing.
+_INVENTORY = None
+_INVENTORY_AT = 0.0
+_INVENTORY_LOCK = None
+INVENTORY_TTL = 30.0
+MCP_LIST_TIMEOUT = 12.0
+
+
+def _inventory_lock():
+    """Return the process-wide inventory lock, creating it on first use."""
+    global _INVENTORY_LOCK
+    if _INVENTORY_LOCK is None:
+        _INVENTORY_LOCK = asyncio.Lock()
+    return _INVENTORY_LOCK
+
+
+async def _list_one_server(server):
+    """Start one MCP server, list its tools, and shut it down.
+
+    Inputs: load_servers() row with name and command.
+    Outputs: {"name", "ok", "tools", optional "error"}.
+    Side effects: spawns the stdio MCP process for the duration of the call.
+    """
+    params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
+                                   env={**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"})
+    async with stdio_client(params) as (reader, writer):
+        async with ClientSession(reader, writer) as client:
+            await client.initialize()
+            tools = []
+            for tool in (await client.list_tools()).tools:
+                tools.append({
+                    "name": f"{server['name']}__{tool.name}",
+                    "server": server["name"],
+                    "tool": tool.name,
+                    "description": tool.description or tool.name,
+                    "schema": tool.inputSchema or {"type": "object", "properties": {}},
+                })
+            return {"name": server["name"], "ok": True, "tools": tools}
+
+
+async def list_mcp_tools(fresh=False):
     """Start each MCP server, list its tools, and shut it down.
 
     Returns a list of {"name", "ok", "tools", optional "error"}. Each tool
     name is qualified as "server__tool" so the model can address it. A
     server that fails to start is recorded with ok=False and an empty tool
     list rather than aborting the inventory. app.status and chat() call this.
+    Cached results are reused for INVENTORY_TTL seconds unless fresh is True.
+    Overlapping status polls share one in-flight listing.
     """
-    # list_mcp_tools starts each server, lists tools, and shuts it down.
-    # A server that fails to start is recorded with ok=False rather than aborting.
-    inventory = []
-    for server in load_servers():
-        params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
-                                       env={**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"})
-        try:
-            async with stdio_client(params) as (reader, writer):
-                async with ClientSession(reader, writer) as client:
-                    await client.initialize()
-                    tools = []
-                    for tool in (await client.list_tools()).tools:
-                        tools.append({
-                            "name": f"{server['name']}__{tool.name}",
-                            "server": server["name"],
-                            "tool": tool.name,
-                            "description": tool.description or tool.name,
-                            "schema": tool.inputSchema or {"type": "object", "properties": {}},
-                        })
-                    inventory.append({"name": server["name"], "ok": True, "tools": tools})
-        except Exception as exc:
-            inventory.append({"name": server["name"], "ok": False, "error": str(exc)[:400], "tools": []})
-    return inventory
+    global _INVENTORY, _INVENTORY_AT
+    now = time.monotonic()
+    if not fresh and _INVENTORY is not None and now - _INVENTORY_AT < INVENTORY_TTL:
+        return _INVENTORY
+    async with _inventory_lock():
+        now = time.monotonic()
+        if not fresh and _INVENTORY is not None and now - _INVENTORY_AT < INVENTORY_TTL:
+            return _INVENTORY
+        inventory = []
+        for server in load_servers():
+            try:
+                inventory.append(await asyncio.wait_for(_list_one_server(server), timeout=MCP_LIST_TIMEOUT))
+            except Exception as exc:
+                inventory.append({"name": server["name"], "ok": False, "error": str(exc)[:400], "tools": []})
+        _INVENTORY = inventory
+        _INVENTORY_AT = time.monotonic()
+        return inventory
 
 
 async def call_mcp(qualified, arguments, job_id=None):
@@ -400,14 +438,14 @@ def draft_brief(user_text, feedback="", previous="", packet=""):
             f"Original request: {request}\n"
             f"Previous brief: {previous or request}\n"
             f"User feedback: {feedback}\n"
-            "Revise the selected draft image. Keep one isolated printable object, the same viewpoint and silhouette unless the user asks to change them, full object in frame, plain neutral background, soft even lighting."
+            "Revise the selected draft image. Keep one isolated printable object, the same viewpoint and silhouette unless the user asks to change them, full object in frame, plain neutral background, soft even lighting. If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, keep it in a T-pose from the front or only a slight three-quarter view, with both arms extended straight out to the sides at shoulder height and accessories kept away from the body."
             + artifact_note
         )
     else:
         ask = (
             "Make an initial best-guess reconstruction-ready Flux brief for this design request.\n"
             f"Request: {request}\n"
-            "Keep one centered isolated printable object, three-quarter view, full object in frame, plain neutral background, soft even lighting, thick features, stable base, no hard shadows or rim light."
+            "Keep one centered isolated printable object, three-quarter view, full object in frame, plain neutral background, soft even lighting, thick features, stable base, no hard shadows or rim light. If the subject is a human, humanoid, anthropomorphic character or human-shaped figure, put it in a T-pose from the front or only a slight three-quarter view: standing upright, both arms extended straight out to the sides at shoulder height, legs straight and slightly apart, with weapons, capes, wings, shields, packs and other accessories kept away from the body."
             + artifact_note
         )
     try:
@@ -572,7 +610,7 @@ async def chat(messages, endpoint=None, job_id=None):
     for item in messages:
         if item.get("role") == "user":
             record_facts(store, job_id, extract_facts(item.get("content"), source="user"))
-    inventory = await list_mcp_tools()
+    inventory = await list_mcp_tools(fresh=True)
     compact = small_context()
     tools = compact_tools(inventory) if compact else openai_tools(inventory) + MEMORY_TOOLS
     query = latest_user_text(messages)

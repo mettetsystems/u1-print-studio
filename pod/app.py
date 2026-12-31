@@ -117,27 +117,33 @@ async def markup_script(_request):
 async def status(_request):
     """GET /api/status — dashboard snapshot for the studio header.
 
-    Side effects: discover() plus save() of the endpoint report, and a live
-    MCP inventory (starts each MCP server). Response JSON keys: offline,
+    Side effects: discover() plus save() of the endpoint report, and a
+    cached MCP inventory. Response JSON keys: offline,
     sandbox, root, skill, model (discover report), mcp (name/ok/tools/error),
     pipeline, image, gpu, prompts, inputs.
     """
-    report = discover()
-    save(report)
+    report = await asyncio.to_thread(discover)
+    await asyncio.to_thread(save, report)
     inventory = await list_mcp_tools()
+    pipeline = await asyncio.to_thread(pipeline_status)
+    image = await asyncio.to_thread(image_status)
+    gpu = await asyncio.to_thread(gpu_status)
+    prompts = await asyncio.to_thread(prompt_catalog)
+    inputs = await asyncio.to_thread(list_inputs)
+    sandbox = await asyncio.to_thread(sandbox_status)
     return JSONResponse({
         "offline": report.get("offline", True),
-        "sandbox": sandbox_status(),
+        "sandbox": sandbox,
         "root": str(ROOT),
         "skill": "u1-design-local",
         "model": report,
         "mcp": [{"name": item["name"], "ok": item["ok"], "tools": [t["tool"] for t in item["tools"]],
                  "error": item.get("error")} for item in inventory],
-        "pipeline": pipeline_status(),
-        "image": image_status(),
-        "gpu": gpu_status(),
-        "prompts": prompt_catalog(),
-        "inputs": list_inputs(),
+        "pipeline": pipeline,
+        "image": image,
+        "gpu": gpu,
+        "prompts": prompts,
+        "inputs": inputs,
     })
 
 
@@ -239,7 +245,9 @@ def work_progress(job_id=""):
 async def progress(request: Request):
     """GET /api/progress?job_id= — JSON from work_progress for the 1s UI poll."""
     job_id = str(request.query_params.get("job_id") or "").strip()
-    return JSONResponse(work_progress(job_id))
+    # work_progress talks to the image, GPU and pipeline services. Keep that
+    # off the event loop so Firefox progress polls cannot freeze GET /.
+    return JSONResponse(await asyncio.to_thread(work_progress, job_id))
 
 
 def gpu_status():
@@ -273,7 +281,7 @@ def pipeline_status():
 
 async def inventory(_request):
     """GET /api/mcp — full MCP inventory from agent.list_mcp_tools()."""
-    return JSONResponse(await list_mcp_tools())
+    return JSONResponse(await list_mcp_tools(fresh=True))
 
 
 async def skill(_request):

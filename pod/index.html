@@ -1105,7 +1105,7 @@ async function refresh() {
   }
   refreshBusy = true;
   try {
-  const response = await fetch('/api/status');
+  const response = await fetch('/api/status', {signal: AbortSignal.timeout(10000)});
   const data = await response.json();
   const model = data.model.selected
     ? `${data.model.selected.label} ${data.model.selected.base_url} (${data.model.selected.model})`
@@ -1160,7 +1160,7 @@ async function refresh() {
       inventory.textContent += '\n\n' + full.join('\n');
     }
   }
-  const listed = await fetch('/api/outputs' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
+  const listed = await fetch('/api/outputs' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''), {signal: AbortSignal.timeout(8000)});
   const files = await listed.json();
   const zip = document.getElementById('downloadZip');
   zip.href = files.zip || '#';
@@ -1173,6 +1173,8 @@ async function refresh() {
   await refreshProjects();
   refreshModels();
   refreshMarkup();
+  } catch (_err) {
+    pipelineStatus.textContent = 'Studio status did not respond. Retrying…';
   } finally {
     refreshBusy = false;
     if (refreshQueued) {
@@ -1322,15 +1324,22 @@ function showWorkProgress(data) {
 }
 // GET /api/progress for the current project. Failures keep a generic busy meter if agentBusy.
 // 1s poll. GET /api/progress?job_id=. Failures keep a generic meter if agentBusy.
+let progressBusy = false;
 async function refreshProgress() {
+  // Firefox keeps a small connection pool. Skip a tick while the previous
+  // progress request is still open so the studio page itself can load.
+  if (progressBusy) return;
+  progressBusy = true;
   try {
-    const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
+    const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''), {signal: AbortSignal.timeout(4000)});
     const data = await response.json();
     lastProgress = data;
     showWorkProgress(data);
     if (data.busy && data.detail) pipelineStatus.textContent = data.detail;
   } catch (_err) {
     if (agentBusy) showWorkProgress({busy: true, indeterminate: true, message: 'Working…'});
+  } finally {
+    progressBusy = false;
   }
 }
 // If a pipeline job is waiting for review, show GET /api/pipeline/{id}/image.
