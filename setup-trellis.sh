@@ -69,6 +69,32 @@ git -C vendor/TRELLIS.2 rev-parse HEAD > .trellis/trellis-revision
 # Native extensions target compute capability 12.0 (RTX 5090) only.
 # Native extensions compile for compute capability 12.0 (RTX 5090) only.
 export TORCH_CUDA_ARCH_LIST=12.0
+# GCC 16 plus nvcc 13.4 cannot compile Torch 2.7.1 List<T>::operator[]:
+# nvcc rewrites decltype(impl_->list) so the existing typename no longer
+# parses, and the CUDA file then fails to convert the result. Rewrite that
+# one cast to ListImpl::list_type::difference_type. The marker keeps the
+# patch idempotent across setup re-runs. A later torch reinstall restores
+# the wheel header, so this runs on every setup-trellis.
+python - <<'PY'
+from pathlib import Path
+import torch
+path = Path(torch.__file__).resolve().parent / "include" / "ATen" / "core" / "List_inl.h"
+text = path.read_text(encoding="utf-8")
+old = "static_cast<typename decltype(impl_->list)::difference_type>(pos)"
+new = "static_cast<c10::detail::ListImpl::list_type::difference_type>(pos)"
+marker = "U1 GCC 16 List_inl patch"
+if marker not in text:
+    if old not in text:
+        raise SystemExit(f"List_inl.h patch site missing in {path}")
+    text = text.replace(old, new, 1)
+    text = text.replace(
+        "typename List<T>::internal_reference_type List<T>::operator[](size_type pos) {",
+        "typename List<T>::internal_reference_type List<T>::operator[](size_type pos) {\n  // " + marker,
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+print("patched", path)
+PY
 python -m pip install imageio imageio-ffmpeg tqdm easydict opencv-python-headless ninja trimesh transformers pandas lpips zstandard
 # Pin utils3d to a known commit rather than tracking the default branch.
 python -m pip install git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8

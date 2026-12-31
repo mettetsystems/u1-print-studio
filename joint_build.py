@@ -692,6 +692,10 @@ def is_assembly(plan):
     return plan.get("mode") == "parts" and sum(1 for o in plan["objects"] if o.get("file") and not o.get("separate")) > 1
 
 
+# Overridden per job by pod/joint_plan.py from the Settings panel.
+TUNING = {"clearance": 0.25, "build_faces": 60000}
+
+
 def render_draft(plan, root, out):
     """Write one preview STL in assembled coordinates and describe each part's triangle range."""
     # Objects pinned from unrelated files have their own coordinates, so keep them out of the shared preview.
@@ -703,7 +707,7 @@ def render_draft(plan, root, out):
         import joint_assembly
         # Preview budget 160000 triangles split across parts, floored at 8000
         # so a many-part figure still keeps a readable silhouette.
-        bodies, extra, notes = joint_assembly.assemble(plan, root, target=max(8000, 160000 // len(objs)))
+        bodies, extra, notes = joint_assembly.assemble(plan, root, TUNING["clearance"], target=max(8000, 160000 // len(objs)))
     elif plan.get("mode") == "parts":
         # Single STL draft: keep the original mesh and overlay glyphs. No
         # Boolean fit, because there is no second part to seat a seam on.
@@ -764,7 +768,7 @@ def build_plan(plan, root, out_dir, prefix, only="", clearance=0.25):
     # unless only is set. Raises if nothing was written.
     if is_assembly(plan):
         import joint_assembly
-        return joint_assembly.write_assembly(plan, root, out_dir, prefix, only)
+        return joint_assembly.write_assembly(plan, root, out_dir, prefix, only, clearance, TUNING["build_faces"])
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files, notes, frames = [], [], {}
@@ -846,6 +850,7 @@ if __name__ == "__main__":
     job = json.loads(Path(ap.parse_args().job).read_text())
     try:
         op = job["op"]
+        TUNING.update(job.get("tuning") or {})
         if op == "measure":
             res = {"bounds": {f: measure(Path(job["root"]) / f) for f in job["files"]}}
         elif op == "prepare":
@@ -861,9 +866,9 @@ if __name__ == "__main__":
         elif op == "render":
             res = render_draft(job["plan"], job["root"], job["out"])
         elif op == "build":
-            res = build_plan(job["plan"], job["root"], job["out"], job["prefix"], job.get("only", ""))
+            res = build_plan(job["plan"], job["root"], job["out"], job["prefix"], job.get("only", ""), TUNING["clearance"])
         elif op == "coupon":
-            res = export_coupon(job["joint"], job["out"], job.get("size") or 10.0)
+            res = export_coupon(job["joint"], job["out"], job.get("size") or 10.0, TUNING["clearance"])
         else:
             raise ValueError("unknown op")
     except Exception as exc:

@@ -310,6 +310,20 @@ def gpu_session(role="qwen"):
     return remote_occupy(role)
 
 
+def tuning():
+    """The shared generation settings module (gen_settings.py at the project root)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import gen_settings
+    return gen_settings
+
+
+def sampling(endpoint, purpose="chat"):
+    """Temperature, top_p and friends chosen in the Settings panel."""
+    remote = bool(endpoint.get("remote") or endpoint.get("label") == "frontier")
+    return tuning().llm_params(purpose, remote)
+
+
 def complete_text(prompt, endpoint=None):
     """Run a one-shot Qwen completion and return the Flux brief text.
 
@@ -337,7 +351,7 @@ def _complete_text(prompt, endpoint):
             {"role": "system", "content": "Write only the reconstruction-ready Flux subject brief. No preamble."},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.3,
+        **sampling(endpoint, "brief"),
     })
     text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
@@ -363,7 +377,7 @@ def complete_json(prompt, endpoint=None):
                 {"role": "system", "content": "You edit articulation plans for 3D printed figures. Reply with JSON only."},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": 0.1,
+            **sampling(endpoint, "json"),
             "response_format": {"type": "json_object"},
         })
     text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
@@ -386,14 +400,14 @@ def draft_brief(user_text, feedback="", previous="", packet=""):
             f"Original request: {request}\n"
             f"Previous brief: {previous or request}\n"
             f"User feedback: {feedback}\n"
-            "Revise the selected draft image. Keep one isolated printable object, three-quarter view, full silhouette, plain background."
+            "Revise the selected draft image. Keep one isolated printable object, the same viewpoint and silhouette unless the user asks to change them, full object in frame, plain neutral background, soft even lighting."
             + artifact_note
         )
     else:
         ask = (
             "Make an initial best-guess reconstruction-ready Flux brief for this design request.\n"
             f"Request: {request}\n"
-            "Keep one isolated printable object, three-quarter view, full silhouette, plain background, thick features, stable base."
+            "Keep one centered isolated printable object, three-quarter view, full object in frame, plain neutral background, soft even lighting, thick features, stable base, no hard shadows or rim light."
             + artifact_note
         )
     try:
@@ -506,7 +520,7 @@ def post_chat(endpoint, payload):
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
     req = Request(endpoint["chat_url"], data=body, method="POST", headers=headers)
-    with urlopen(req, timeout=180) as response:
+    with urlopen(req, timeout=tuning().get("llm", "timeout")) as response:
         return json.loads(response.read().decode("utf-8", "replace"))
 
 
@@ -593,8 +607,14 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
     can recover. Tool result JSON is truncated (2500 compact / 8000 full).
     Memory tool calls are not passed to record_tool.
     """
-    for _ in range(MAX_TURNS):
+    # Read once per request so a change mid-run does not shift the budget.
+    turns = tuning().overrides("llm").get("max_turns", MAX_TURNS)
+    extra = tuning().get("llm", "system_extra")
+    params = sampling(endpoint)
+    for _ in range(turns):
         history[0]["content"] = build_system(endpoint, inventory, store, job_id, query, compact)
+        if extra:
+            history[0]["content"] += "\n\nExtra instructions from the user: " + extra
         if not use_tools:
             history[0]["content"] += (
                 "\n\nIf you need a tool, reply with JSON only: "
@@ -603,7 +623,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
         payload = {
             "model": endpoint.get("model") or "local",
             "messages": history,
-            "temperature": 0.2,
+            **params,
         }
         if use_tools:
             payload["tools"] = tools
@@ -663,7 +683,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
                 "tool_call_id": call.get("id", qualified),
                 "content": json.dumps(result)[:2500 if compact else 8000],
             })
-    reply = "Stopped after the local turn limit. Partial tool results are attached."
+    reply = f"Stopped after the local turn limit of {turns}. Raise Max turns in Settings to allow more. Partial tool results are attached."
     record_facts(store, job_id, extract_facts(reply, source="assistant"))
     return {"reply": reply, "transcript": transcript, "model": endpoint, "job_id": job_id}
 

@@ -32,6 +32,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import gen_settings
 from mini_pipeline import craft_pipeline, draft_reference, reconstruct_pipeline, run_pipeline, status
 from pathlib import Path as _Path
 
@@ -108,7 +109,11 @@ def run_draft(key, spec):
     jobs[key]["state"] = "drafting"
     try:
         brief = spec.get("brief") or spec.get("prompt") or ""
-        seed = int(spec.get("seed") or 42)
+        # Redrafts arrive with their seed already advanced by the handler.
+        if spec.get("seeded") or spec.get("seed"):
+            seed = int(spec["seed"])
+        else:
+            seed = gen_settings.pick_seed("image", "seed")
         report = draft_reference(
             brief,
             seed=seed,
@@ -118,7 +123,7 @@ def run_draft(key, spec):
             lora_trigger=spec.get("lora_trigger") or "",
             job_id=spec.get("job_id") or "",
             image=spec.get("image") or spec.get("source_image") or "",
-            strength=spec.get("strength", 0.62),
+            strength=spec.get("strength", gen_settings.get("image", "denoise")),
             hold=bool(spec.get("hold", True)),
             project_name=spec.get("project_name") or "",
         )
@@ -165,7 +170,7 @@ def run_reconstruct(key, spec):
             _report_with_image(key, spec),
             longest_mm=float(spec.get("longest_mm", 100)),
             resolution=int(spec.get("resolution", 384)),
-            recon_backend=spec.get("recon_backend") or spec.get("recon") or "triposr",
+            recon_backend="triposr",
         )
         jobs[key].update(state="awaiting_mesh", report=report, error="")
         save_jobs()
@@ -331,8 +336,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({"error": "Wait for the current Flux draft before redrafting"}, 409)
                 return
             brief = spec.get("brief") or spec.get("prompt") or data.get("brief") or ""
-            seed = int(data.get("seed") or 42) + 1
-            next_spec = {**(data.get("spec") or {}), **spec, "brief": brief, "prompt": brief, "seed": seed}
+            previous = data.get("seed")
+            seed = gen_settings.pick_seed("image", "seed", 42 if previous is None else previous, advance=True)
+            next_spec = {**(data.get("spec") or {}), **spec, "brief": brief, "prompt": brief, "seed": seed, "seeded": True}
             if not spec.get("image"):
                 next_spec["image"] = ""
                 next_spec["source_image"] = ""

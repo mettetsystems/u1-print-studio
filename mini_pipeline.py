@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+import gen_settings
 from asset_names import generation_stem, next_generation_folder, project_folder
 from gpu_assign import assign, route, visible
 from u1_dev import clamp_draft_count, clamp_mesh_detail, draft_count
@@ -153,7 +154,7 @@ def status():
         "text_env": (ROOT / ".text/bin/python").is_file(),
         "recon_env": triposr_ready(),
         "trellis_env": trellis_ready(),
-        "recon_backends": [name for name, ok in (("triposr", triposr_ready()), ("trellis", trellis_ready())) if ok],
+        "recon_backends": ["triposr"] if triposr_ready() else [],
         "partcrafter_env": (ROOT / ".partcrafter/bin/python").is_file(),
         "partcrafter_weights": (ROOT / "models/PartCrafter").is_dir(),
         "cad_env": (ROOT / ".cad/bin/python").is_file() or _has_manifold(),
@@ -226,12 +227,12 @@ def image_endpoint():
 # Flux image generation
 # ---------------------------------------------------------------------------
 
-def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.62, hold=False, draft=0, drafts=0):
+def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0):
     """Ask the image endpoint for one Flux PNG, with a CLI fallback.
 
     Inputs: prompt; dest Path; gpu assignment dict; seed; optional LoRA
     name/scale/trigger; optional source image path for img2img; strength
-    (img2img denoise, default 0.62); hold (keep Flux loaded); draft and
+    (img2img denoise, default 0.40); hold (keep Flux loaded); draft and
     drafts (1-based index and total, for progress).
     Outputs: Path to the written PNG.
     Side effects: HTTP POST /generate with a 1200 s timeout. On URLError
@@ -253,7 +254,7 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         "lora_scale": float(lora_scale if lora_scale is not None else 1.0),
         "lora_trigger": lora_trigger or "",
         "image": image or "",
-        "strength": float(strength if strength is not None else 0.62),
+        "strength": float(strength if strength is not None else 0.4),
         "hold": bool(hold),
         "draft": int(draft or 0),
         "drafts": int(drafts or 0),
@@ -296,6 +297,11 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
 # Reconstruction: TripoSR and TRELLIS
 # ---------------------------------------------------------------------------
 
+def triposr_grid(resolution):
+    """Marching cubes resolution: the Settings override, else the mesh detail."""
+    return gen_settings.overrides("recon").get("triposr_resolution") or clamp_mesh_detail(resolution)
+
+
 def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"):
     """Reconstruct an approved photo to a scaled preview STL.
 
@@ -308,8 +314,10 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
     Units: longest_mm is millimetres. resolution is mesh detail.
     """
     backend = (backend or "triposr").strip().lower()
+    # TRELLIS cannot load gated DINOv3/RMBG-2.0 helpers on this machine.
+    # Ignore a TRELLIS request and keep the working TripoSR path.
     if backend == "trellis":
-        return reconstruct_trellis(filename, longest_mm, folder, gpu, resolution)
+        backend = "triposr"
     python = ROOT / ".venv/bin/python"
     if not python.is_file():
         raise RuntimeError("Run make setup-image first")
@@ -323,13 +331,16 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
     cuda_home = os.environ.get("CUDA_HOME") or str(Path.home() / "MobyAI-NVMe/runtimes/cuda-13.4.3")
     if (Path(cuda_home) / "lib").is_dir():
         merged_env["LD_LIBRARY_PATH"] = str(Path(cuda_home) / "lib") + ":" + merged_env.get("LD_LIBRARY_PATH", "")
+    grid = triposr_grid(resolution)
+    chosen = gen_settings.overrides("recon")
     with log.open("a", encoding="utf-8") as stream:
         result = subprocess.run([
             str(python), "run.py", str(photo), "--device", "cuda:0",
             "--pretrained-model-name-or-path", str(ROOT / "models/TripoSR"),
-            "--mc-resolution", str(clamp_mesh_detail(resolution)),
+            "--mc-resolution", str(grid),
+            "--foreground-ratio", str(chosen.get("foreground_ratio", 0.85)),
             # Denser grids use a smaller chunk so VRAM stays in range.
-            "--chunk-size", "2048" if clamp_mesh_detail(resolution) >= 384 else "8192",
+            "--chunk-size", str(chosen.get("chunk_size") or ("2048" if grid >= 384 else "8192")),
             "--output-dir", str(recon_dir),
         ], cwd=ROOT / "vendor/TripoSR", stdout=stream, stderr=subprocess.STDOUT, env=merged_env)
     if result.returncode:
@@ -339,6 +350,7 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
     report = export(mesh, longest_mm, folder)
     report["backend"] = "triposr"
     report["mesh_detail"] = clamp_mesh_detail(resolution)
+    report["grid"] = grid
     detail_path, preview_path = name_preview(folder, report["mesh_detail"], report["file"])
     report["file"] = str(detail_path)
     report["preview"] = str(preview_path)
@@ -407,6 +419,24 @@ def partcrafter_detail(resolution):
     return {"num_tokens": 2048, "dense_octree_depth": 9, "hierarchical_octree_depth": 10}
 
 
+def partcrafter_args(resolution):
+    """PartCrafter CLI flags: mesh-detail defaults with Settings overrides on top."""
+    chosen = gen_settings.overrides("parts")
+    detail = dict(partcrafter_detail(resolution))
+    if "tokens" in chosen:
+        detail["num_tokens"] = chosen["tokens"]
+    if "octree" in chosen:
+        # The final grid is 2**depth cells; the dense pass runs one level coarser.
+        depth = int(chosen["octree"]).bit_length() - 1
+        detail.update(dense_octree_depth=depth - 1, hierarchical_octree_depth=depth)
+    return {
+        **detail,
+        "num_inference_steps": chosen.get("steps", 50),
+        "guidance_scale": chosen.get("cfg", 7.0),
+        "seed": gen_settings.pick_seed("parts", "seed"),
+    }
+
+
 def craft_parts(image_path, num_parts, folder, gpu, resolution=384):
     """Run PartCrafter on the approved image and return the parts directory.
 
@@ -437,10 +467,9 @@ def craft_parts(image_path, num_parts, folder, gpu, resolution=384):
         "--output_dir", str(out),
         "--tag", "kit",
         "--rmbg",
-        "--num_tokens", str(partcrafter_detail(resolution)["num_tokens"]),
-        "--dense_octree_depth", str(partcrafter_detail(resolution)["dense_octree_depth"]),
-        "--hierarchical_octree_depth", str(partcrafter_detail(resolution)["hierarchical_octree_depth"]),
     ]
+    for flag, value in partcrafter_args(resolution).items():
+        args += [f"--{flag}", str(value)]
     merged_env = os.environ.copy()
     merged_env.update(env)
     merged_env["PYTHONPATH"] = str(vendor) + ((":" + merged_env["PYTHONPATH"]) if merged_env.get("PYTHONPATH") else "")
@@ -549,7 +578,7 @@ def stage_folder(report, stage):
     return folder
 
 
-def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.62, hold=False, project_name=""):
+def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.4, hold=False, project_name=""):
     """Generate one or more Flux drafts and write pipeline.json.
 
     Inputs: prompt; seed (incremented per draft); count (None uses
@@ -609,6 +638,7 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
                 "lora": lora or "",
                 "lora_scale": float(lora_scale if lora_scale is not None else 1.0),
                 "source_image": image or "",
+                "settings": gen_settings.overrides("image"),
             }
         },
     }
@@ -653,19 +683,20 @@ def reconstruct_pipeline(report, longest_mm=100, resolution=384, recon_backend="
     report["folder"] = str(folder)
     report["stages"].pop("parts", None)
     report["gpus"] = gpus
-    report["recon_backend"] = recon_backend or "triposr"
+    report["recon_backend"] = "triposr"
     resolution = clamp_mesh_detail(resolution)
     report["mesh_detail"] = resolution
-    # TRELLIS always needs the 5090-class card. TripoSR at 384/512 also
-    # stays on the image GPU; 128/256 can use the secondary recon GPU.
-    high_detail = report["recon_backend"] != "trellis" and resolution >= 384
-    recon_gpu = gpus["image"] if report["recon_backend"] == "trellis" or high_detail else gpus["recon"]
+    # TripoSR at 384/512 stays on the image GPU; 128/256 can use the
+    # secondary recon GPU.
+    high_detail = triposr_grid(resolution) >= 384
+    recon_gpu = gpus["image"] if high_detail else gpus["recon"]
     if high_detail:
         from gpu_coord import occupy
         with occupy("recon"):
             recon = reconstruct(str(image_path), longest_mm, resolution, folder, recon_gpu, report["recon_backend"])
     else:
         recon = reconstruct(str(image_path), longest_mm, resolution, folder, recon_gpu, report["recon_backend"])
+    recon["settings"] = gen_settings.overrides("recon")
     report["stages"]["recon"] = recon
     (folder / "pipeline.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -709,6 +740,7 @@ def craft_pipeline(report, longest_mm=100, num_parts=9, resolution=384):
         "assembled": str(assembled),
         "requested": int(num_parts),
         "up_axis": "z",
+        "settings": gen_settings.overrides("parts"),
         "note": "PartCrafter made the initial parts. Joints are added in the first Agentic CAD draft.",
     }
     (folder / "pipeline.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

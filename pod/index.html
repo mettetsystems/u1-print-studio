@@ -80,6 +80,10 @@ img{max-width:100%;border-radius:8px;margin-top:6px}
 #pipelineImage{display:block;margin:auto;max-height:min(55vh,500px);object-fit:contain}
 #imageEmpty{display:grid;place-items:center;min-height:300px;color:#6b807b;background:#f5f7f3;border-radius:10px;text-align:center;padding:20px}
 #draftHint.finished{background:#e4f3c8;color:#173330;font-weight:bold;padding:8px 10px;border-radius:8px}
+#stepStatus{margin:0 0 10px;font-size:13px}
+#stepStatus[data-kind=working]{color:#173330;font-weight:bold}
+#stepStatus[data-kind=finished]{background:#e4f3c8;color:#173330;font-weight:bold;padding:8px 10px;border-radius:8px}
+#stepStatus[data-kind=failed]{color:#c92a2a;font-weight:bold}
 .partList{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-height:120px;overflow:auto}
 .partList button{width:auto;margin:0;padding:3px 9px;font-size:12px;background:#e8ece6}
 .partList button.on{background:#173330;color:#fff}
@@ -137,6 +141,34 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 #viewButtons{margin:6px 0}
 .pair>label{min-width:0}
 @media(max-width:860px){.workspace,#imageBody{grid-template-columns:1fr}#cadWorkspace .col:last-child{position:static}.jointRow{grid-template-columns:36px 1fr 1fr}main,header{padding:8px}#statusbar{flex-wrap:wrap}}
+/* ---- Generation settings drawer. */
+#settingsOpen{margin-left:auto}#settingsOpen+#mode{margin-left:0}
+#settings{position:fixed;inset:0 0 0 auto;margin:0;width:min(440px,100vw);height:100vh;max-height:100vh;max-width:100vw;border:0;padding:0;background:#f3f4ef;color:#173330;box-shadow:-8px 0 30px rgba(0,0,0,.25)}
+#settings::backdrop{background:rgba(10,30,28,.35)}
+#settings>div{padding:12px}
+#settingsHead{display:flex;align-items:center;justify-content:space-between}
+#settingsHead h2{margin:0}#settingsHead button{width:auto;margin:0}
+#settingsPresets{display:flex;gap:6px;margin:8px 0}
+#settingsOut{min-height:18px;font-size:12px;color:#2f6b3a;margin:4px 0;position:sticky;top:0;background:#f3f4ef;z-index:1}#settingsOut.bad{color:#c92a2a}
+.setNode{background:#fff;border:1px solid #d7dfd8;border-radius:10px;margin-top:8px;overflow:hidden;padding:0 10px 10px}
+.setNode:not([open]){padding-bottom:0}
+.setNode summary{background:#173330;color:#fff;margin:0 -10px;padding:8px 10px}
+.setNode em{float:right;font-style:normal;font-weight:normal;font-size:12px;color:#cef577}
+.setField{padding:6px 0 6px 8px;border-left:3px solid transparent;border-bottom:1px solid #edf0ec}
+.setField.changed{border-left-color:#7cb342}
+.setRow .auto{opacity:.35}
+.setHead{display:flex;justify-content:space-between;align-items:center;min-height:20px}
+.setHead label{margin:0;font-weight:600}
+.setHead button{width:auto;margin:0;padding:0 7px;background:#e8ece6}
+.setRow{display:flex;gap:8px;align-items:center;margin-top:3px}
+.setRow input,.setRow button{margin:0}
+.setRow [type=range]{flex:1;padding:0;min-width:0}
+.setRow [type=range]+[type=number]{width:84px}
+.setRow [data-dice]{width:auto}
+.setField select{margin-top:3px;padding:4px 6px}.setField [type=number]{padding:4px 6px}
+.setField textarea{min-height:44px;margin-top:3px}
+.setField small{display:block;color:#5b6f6b;font-size:11.5px;margin-top:2px}
+button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text-align:left;color:#2f6b3a}
 </style>
 <!-- ---- Header: pipeline switch, project picker, create-project. -->
 <!-- Header: pipeline tabs call savePipeline(); project picker calls chooseProject(); Create posts POST /api/projects. -->
@@ -146,6 +178,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     <button type="button" data-pipeline="code-3d">Agentic CAD</button>
     <button type="button" data-pipeline="text-image-3d">Image → 3D → Parts</button>
   </nav>
+  <button type="button" id="settingsOpen" class="quiet">⚙ Settings</button>
   <span id="mode">offline pod</span>
   <select id="projectPickHeader" aria-label="Project"></select>
   <input id="projectNameHeader" placeholder="New project name" aria-label="New project name">
@@ -191,6 +224,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
           <p id="designHint">Describe a part or figure to build, or refine a part from the Image → 3D → PartCrafter pipeline.</p>
           <textarea id="prompt" placeholder="Use HUMANOID to make a 7 inch figure. Files only."></textarea>
           <button type="submit" id="designSend">Send to the local model</button>
+<button type="button" class="linkish" data-settings="llm">⚙ Temperature, turns and other model settings</button>
           <pre id="reply"></pre>
           <div id="cadPartsBox" hidden>
             <p class="hint">Project parts. Click one to view it and work on it.</p>
@@ -254,6 +288,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
         </div>
       </div>
       <pre id="jointOut"></pre>
+<button type="button" class="linkish" data-settings="joints">⚙ Joint clearance and detail</button>
     </form>
     <!-- Catalog form. Add posts .../joints/edit. Preview sample posts .../joints/sample. -->
     <form id="jointCatalog" onsubmit="return false">
@@ -290,6 +325,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
       <button type="button" data-step="3">3D mesh</button>
       <button type="button" data-step="4">Parts</button>
     </nav>
+    <p id="stepStatus" class="hint" role="status" aria-live="polite" hidden></p>
     <div class="workspace" id="imageBody">
       <div class="col">
         <form id="pipeline">
@@ -301,6 +337,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
               <input id="draftCount" type="range" min="1" max="6" step="1" value="3">
             </label>
             <button type="submit" id="pipeDraft">Ask the agent for a Flux draft</button>
+<button type="button" class="linkish" data-settings="image">⚙ Resolution, steps, seed and CFG</button>
             <details>
               <summary>Style (LoRA)</summary>
               <label>Flux LoRA<select id="loraPick"><option value="">No LoRA (base Flux)</option></select></label>
@@ -324,12 +361,13 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
               <button type="button" id="fullRedraft" class="quiet" title="Wakes Qwen to rewrite the brief">Full redraft</button>
             </div>
             <button type="button" id="toMesh" disabled>Use selected image →</button>
+<button type="button" class="linkish" data-settings="image">⚙ Denoise, seed and other image settings</button>
           </div>
           <!-- Step 3: reconstruction backend. Change posts POST /api/projects/{id}/recon. -->
           <div data-stage="3" hidden>
             <h2>Generate the 3D mesh</h2>
-            <label>Reconstruction<select id="pipeRecon"><option value="triposr" selected>TripoSR</option><option value="trellis">TRELLIS.2-4B</option></select></label>
-            <p id="reconInfo">TripoSR stays the default. TRELLIS.2-4B needs the RTX 5090.</p>
+            <label>Reconstruction<select id="pipeRecon"><option value="triposr" selected>TripoSR</option></select></label>
+            <p id="reconInfo">TripoSR reconstructs the approved draft.</p>
           </div>
           <h2 data-stage="4" hidden>Split into parts</h2>
           <!-- Size and mesh detail stay visible on steps 3 and 4. Mesh detail change posts .../mesh-detail. -->
@@ -340,7 +378,8 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
             </div>
           </div>
           <div data-stage="3" hidden>
-            <button type="button" id="approveFlux" disabled>Approve selected image and generate 3D</button>
+            <button type="button" class="linkish" data-settings="recon">⚙ Reconstruction settings</button>
+<button type="button" id="approveFlux" disabled>Approve selected image and generate 3D</button>
             <button type="button" id="toParts" class="quiet" hidden>Mesh looks good →</button>
           </div>
           <!-- Step 4: part count. Continue posts POST /api/projects/{id}/parts. -->
@@ -348,6 +387,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
             <label>Parts<input id="pipeParts" type="number" min="1" max="16" value="9"></label>
             <p class="hint">PartCrafter makes the plain parts. Joints are added in the first Agentic CAD draft.</p>
             <button type="button" id="continueParts" disabled>Continue to PartCrafter</button>
+<button type="button" class="linkish" data-settings="parts">⚙ PartCrafter steps, CFG and resolution</button>
           </div>
           <p id="draftHint">Flux drafts appear here for approval before 3D reconstruction.</p>
           <div data-stage="4" hidden>
@@ -428,8 +468,19 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
     </div>
   </div>
 </main>
+<!-- Generation settings drawer, filled by settings.js. -->
+<dialog id="settings" aria-labelledby="settingsTitle"><div>
+  <div id="settingsHead"><h2 id="settingsTitle">Generation settings</h2><button type="button" id="settingsClose" class="quiet" aria-label="Close settings">✕</button></div>
+  <p class="hint">Shared by all projects. Changes save automatically and apply to the next run. A preset replaces all current settings.</p>
+  <div id="settingsPresets"></div>
+  <p id="settingsOut" role="status"></p>
+  <div id="settingsBody"></div>
+  <div class="pair" style="margin-top:8px"><button type="button" id="settingsExport" class="quiet">Export</button><button type="button" id="settingsImport" class="quiet">Import</button></div>
+  <input type="file" id="settingsFile" accept=".json,application/json" hidden>
+</div></dialog>
 <script src="/markup.js"></script>
 <script src="/joints.js"></script>
+<script src="/settings.js"></script>
 <script>
 // Inline studio controller. Talks to pod/app.py on the same origin.
 // Projects: GET/POST /api/projects. Chat: POST /api/chat.
@@ -521,6 +572,38 @@ function showCadTab(tab) {
 // Show image-pipeline step n. data-stage may list several steps separated by spaces.
 // Steps 3 and 4 hide the draft gallery and reveal the viewer slot.
 // data-stage may list several step numbers separated by spaces, which is how size/detail stay on steps 3 and 4.
+function setStepStatus(kind, text) {
+  const box = byId('stepStatus');
+  if (!box) return;
+  box.dataset.kind = kind || '';
+  box.textContent = text || '';
+  box.hidden = !text;
+}
+// After the viewer slot is shown, Firefox needs a layout pass before the canvas
+// has a real size. Load the pending mesh here so step 3 does not wait on the 5s poll.
+async function revealMeshViewer() {
+  setStepStatus('working', pendingMesh ? 'Working: loading the 3D mesh…' : 'Working: opening the 3D view…');
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (step < 3) return;
+  if (viewer && viewer.resize) viewer.resize();
+  if (!pendingMesh) {
+    setStepStatus('', selectedDraft ? 'Approve the selected image to generate the 3D mesh.' : 'Select an image in step 2 first.');
+    return;
+  }
+  if (pendingMesh !== selectedFile) {
+    try {
+      await openModel(pendingMesh);
+      shownMesh = pendingMesh;
+    } catch (error) {
+      if (step >= 3) setStepStatus('failed', 'Failed: ' + (error.message || 'could not load the 3D mesh.'));
+      return;
+    }
+  }
+  if (step < 3) return;
+  if (viewer && viewer.resize) viewer.resize();
+  if (selectedFile === pendingMesh) setStepStatus('finished', 'Finished: 3D mesh is ready to inspect.');
+  else setStepStatus('failed', 'Failed: the 3D mesh did not load.');
+}
 function showStep(n) {
   step = Number(n);
   document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('on', Number(b.dataset.step) === step));
@@ -529,6 +612,8 @@ function showStep(n) {
   byId('imageStage').hidden = model;
   byId('imageWorkspace').querySelector('[data-slot=viewer]').hidden = !model;
   showHint();
+  if (model) revealMeshViewer();
+  else if (!agentBusy) setStepStatus('', '');
 }
 // hint.kind is idle, wait, mesh, or done. showHint rewrites the text for the current step.
 let hint = {text: '', kind: ''};
@@ -704,7 +789,7 @@ function syncDesignRequest(project) {
 // Restore the reconstruction backend select from the project payload. Defaults to TripoSR.
 function showProjectRecon(project) {
   const pick = document.getElementById('pipeRecon');
-  pick.value = project.recon_backend === 'trellis' ? 'trellis' : 'triposr';
+  pick.value = 'triposr';
 }
 // POST /api/projects/{id}/recon with the chosen reconstruction backend.
 // Triggered by #pipeRecon change. POST {recon_backend}. Response is project_payload or {error}.
@@ -715,7 +800,7 @@ async function saveRecon() {
   }
   const response = await fetch('/api/projects/' + jobId + '/recon', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({recon_backend: document.getElementById('pipeRecon').value})});
   const data = await response.json();
-  document.getElementById('reconInfo').textContent = data.error || (data.recon_backend === 'trellis' ? 'Using TRELLIS.2-4B for the next approved draft.' : 'Using TripoSR for the next approved draft.');
+  document.getElementById('reconInfo').textContent = data.error || 'Using TripoSR for the next approved draft.';
 }
 // Restore mesh detail if the saved value is one of 128, 256, 384, 512. Default 384.
 function showProjectMeshDetail(project) {
@@ -897,6 +982,7 @@ async function loadSelected() {
   } catch (error) {
     selectedFile = '';
     modelInfo.textContent = error.message || 'Could not load this STL.';
+    if (!inCad() && step >= 3) setStepStatus('failed', 'Failed: ' + (error.message || 'could not load this STL.'));
   }
 }
 // GET /api/models and group options into this project, uploads, and other files.
@@ -1008,7 +1094,17 @@ document.getElementById('previewMarkup').addEventListener('click', async () => {
 // Called every 5 seconds and after most user actions.
 // 5s poll. GET /api/status returns sandbox, model.selected {label, base_url, model}, mcp[], pipeline, image, gpu, prompts.
 // Then GET /api/outputs?job_id= returns {files:[{path, bytes, url}], zip, output_dir}.
+let refreshBusy = false;
+let refreshQueued = false;
 async function refresh() {
+  // /api/status starts every MCP server and can take several seconds. Overlapping
+  // polls stacked those probes and made Firefox look hung during step changes.
+  if (refreshBusy) {
+    refreshQueued = true;
+    return;
+  }
+  refreshBusy = true;
+  try {
   const response = await fetch('/api/status');
   const data = await response.json();
   const model = data.model.selected
@@ -1077,6 +1173,13 @@ async function refresh() {
   await refreshProjects();
   refreshModels();
   refreshMarkup();
+  } finally {
+    refreshBusy = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refresh();
+    }
+  }
 }
 // Hidden and header project pickers both call chooseProject.
 projectPick.addEventListener('change', () => chooseProject(projectPick.value));
@@ -1257,6 +1360,7 @@ async function sendAgentTurn(prompt) {
   showWorkProgress({busy: true, indeterminate: true, percent: 4, message: 'Working with the agent…'});
   reply.textContent = 'Working with the agent…';
   pipelineOut.textContent = 'Working with the agent…';
+  setStepStatus('working', 'Working: generating or revising the image…');
   const progressTimer = setInterval(refreshProgress, 700);
   try {
     const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'pipeline', image: selectedDraft})});
@@ -1264,8 +1368,15 @@ async function sendAgentTurn(prompt) {
     if (data.job_id) setProject(data.job_id, projectPick.selectedOptions[0] ? projectPick.selectedOptions[0].textContent : data.job_id);
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
+    if (data.error) setStepStatus('failed', 'Failed: ' + data.error);
+    else setStepStatus('finished', 'Finished: review the new image.');
     refresh();
     return data;
+  } catch (error) {
+    const message = error.message || 'image step failed.';
+    pipelineOut.textContent = message;
+    setStepStatus('failed', 'Failed: ' + message);
+    return {error: message};
   } finally {
     clearInterval(progressTimer);
     setPipelineBusy(false);
@@ -1297,6 +1408,7 @@ async function sendSimpleRedraft() {
   setPipelineBusy(true);
   showWorkProgress({busy: true, indeterminate: true, percent: 4, message: 'Simple Flux redraft…'});
   pipelineOut.textContent = 'Simple Flux redraft…';
+  setStepStatus('working', 'Working: simple Flux redraft…');
   const progressTimer = setInterval(refreshProgress, 700);
   try {
     const response = await fetch('/api/projects/' + jobId + '/simple-redraft', {
@@ -1307,7 +1419,13 @@ async function sendSimpleRedraft() {
     const data = await response.json();
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
+    if (data.error) setStepStatus('failed', 'Failed: ' + data.error);
+    else setStepStatus('finished', 'Finished: review the revised image.');
     refresh();
+  } catch (error) {
+    const message = error.message || 'simple redraft failed.';
+    pipelineOut.textContent = message;
+    setStepStatus('failed', 'Failed: ' + message);
   } finally {
     clearInterval(progressTimer);
     setPipelineBusy(false);
@@ -1355,6 +1473,7 @@ async function runPipelineStep(path, busyText, body) {
   setPipelineBusy(true);
   showWorkProgress({busy: true, indeterminate: true, percent: 8, message: busyText});
   pipelineOut.textContent = busyText;
+  setStepStatus('working', 'Working: ' + busyText);
   const progressTimer = setInterval(refreshProgress, 700);
   try {
     const response = await fetch('/api/projects/' + jobId + path, {
@@ -1370,6 +1489,13 @@ async function runPipelineStep(path, busyText, body) {
     selectedFile = '';
     await refresh();
     await refreshModels();
+    if (data.error) setStepStatus('failed', 'Failed: ' + data.error);
+    else if (path === '/parts') setStepStatus('finished', 'Finished: parts are ready to inspect.');
+    else setStepStatus('finished', 'Finished: 3D mesh is ready to inspect.');
+  } catch (error) {
+    const message = error.message || 'pipeline step failed.';
+    pipelineOut.textContent = message;
+    setStepStatus('failed', 'Failed: ' + message);
   } finally {
     clearInterval(progressTimer);
     setPipelineBusy(false);

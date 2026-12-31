@@ -27,7 +27,7 @@ CHAT_SYSTEM = """You are the local U1 design assistant. Optimize every answer fo
 - Restate the object, finished size in millimeters, pose, and which parts must stay separate.
 - Prefer one isolated subject with a clear silhouette, thick joined features, a stable base, and no text, props or scenery.
 - Name likely part splits, joint locations, motion axes and mating dimensions before describing decoration.
-- For image prompts, write a reconstruction-ready view: three-quarter, full object in frame, matte surfaces, plain background, even light.
+- For image prompts, write a reconstruction-ready view: one centered subject, three-quarter, full object in frame, matte surfaces, plain neutral background, soft even light, no hard shadows, rim light or colored gels.
 - For code-to-3D, keep units in millimeters, closed solids, and editable source.
 - Read the job memory summary first. Reuse stored dimensions, constraints, tool results and accepted decisions.
 - Write new decisions, dimensions, files, rejections and open questions back to memory.
@@ -41,23 +41,40 @@ CHAT_SYSTEM = """You are the local U1 design assistant. Optimize every answer fo
 
 # Default Flux / reconstruction brief. Same rule: the literal is the prompt.
 IMAGE_SYSTEM = """Create one reconstruction-ready reference image for a later 3D printable model.
-Show a single isolated object, full silhouette in frame, three-quarter view, matte contrasting material, thick separated features, stable base, plain white background, diffuse even light.
-No cropped edges, shadows, props, labels, lettering, borders, extra objects or busy scenery.
+Show a single centered subject, the full object in frame with no cropped parts, three-quarter view, matte contrasting material, thick separated features, and a stable base.
+Use a plain neutral background and soft even studio lighting with readable form shading.
+No hard shadows, rim light, colored gels, dramatic lighting, text, labels, borders, collage, extra objects or busy scenery.
 """
+
+# Img2img redraft prefix. Keeps the silhouette, viewpoint and lighting TripoSR
+# already saw, and applies only the requested revision.
+IMAGE_REDRAFT = """Revise the selected reference image for a later 3D printable model.
+Keep the same subject identity, silhouette, viewpoint, framing, plain neutral background, and soft even lighting unless the revision asks to change them.
+Apply only the requested change. Keep the full object in frame with no cropped parts.
+No hard shadows, rim light, colored gels, text, collage, or extra objects.
+"""
+
+REDRAFT_KEEP = (
+    "Keep the same identity, silhouette, viewpoint, framing, plain neutral background "
+    "and soft even lighting unless the revision asks to change them."
+)
 
 # Negative prompt used only by the Diffusers txt2img path in image_service.py.
 # vLLM image generation does not send a negative prompt.
 IMAGE_NEGATIVE = (
     "cropped, close-up, text, watermark, label, border, collage, multiple objects, "
-    "busy background, harsh shadow, transparent parts, thin wires, floating fragments"
+    "busy background, harsh shadow, rim light, colored gel, dramatic lighting, "
+    "transparent parts, thin wires, floating fragments"
 )
 
 
-def image_prompt(user_prompt, system=None):
+def image_prompt(user_prompt, system=None, redraft=False):
     """Build the Flux prompt: system brief plus a collapsed subject line.
 
-    Inputs: user_prompt (str); optional system override (str). When system
-    is None or empty after strip, IMAGE_SYSTEM is used.
+    Inputs: user_prompt (str); optional system override (str); redraft True
+    selects IMAGE_REDRAFT when system is empty, and appends REDRAFT_KEEP
+    to a custom style prefix. When system is None or empty after strip,
+    IMAGE_SYSTEM is used for a new draft.
     Outputs: str of the form "<system> Subject: <brief>".
     Side effects: none. Raises ValueError if the brief is empty.
     """
@@ -65,8 +82,24 @@ def image_prompt(user_prompt, system=None):
     brief = " ".join(str(user_prompt or "").split())
     if not brief:
         raise ValueError("Enter an object description")
-    prefix = (system or IMAGE_SYSTEM).strip()
+    custom = (system or "").strip()
+    if custom:
+        prefix = custom
+        if redraft and REDRAFT_KEEP not in prefix:
+            prefix = f"{prefix} {REDRAFT_KEEP}"
+    else:
+        prefix = (IMAGE_REDRAFT if redraft else IMAGE_SYSTEM).strip()
     return f"{prefix} Subject: {brief}"
+
+
+def image_redraft_prompt(user_prompt, system=None):
+    """Build the img2img Flux prompt that keeps silhouette and lighting.
+
+    Inputs: user_prompt (str); optional system override (str).
+    Outputs: image_prompt(..., redraft=True).
+    Side effects: none.
+    """
+    return image_prompt(user_prompt, system, redraft=True)
 
 
 def chat_system(skill_text, extra=None):
@@ -88,6 +121,7 @@ def catalog():
     Inputs: none.
     Outputs: dict with keys chat, image, image_negative. Chat and image
     are stripped; image_negative is the concatenated IMAGE_NEGATIVE text.
+    The image string is the built-in Flux prefix shown in the studio.
     Side effects: none.
     """
     return {

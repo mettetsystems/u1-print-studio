@@ -173,7 +173,7 @@ test-pod: ## Check local discovery, skill packaging and MCP inventory
 # GPU assignment and part-export checks without running Flux or reconstruction.
 test-pipeline: ## Check GPU assignment and part export without inference
 	python3 mini_pipeline.py --test
-	python3 -m unittest test_pipeline
+	python3 -m unittest test_pipeline test_settings
 
 # Saves localhost/u1-design-local:offline to u1-design-local-offline.tar.
 # Prefers podman, then docker.

@@ -264,5 +264,29 @@ class Assembly(unittest.TestCase):
                 self.assertEqual(len(built["files"]), 9)
 
 
+class AgentSettings(unittest.TestCase):
+    def test_turns_and_sampling_reach_the_agent(self):
+        import asyncio
+        import agent
+        import gen_settings
+        from memory import MemoryStore
+        sent = []
+
+        def fake(_endpoint, payload):
+            sent.append({**payload, "system": payload["messages"][0]["content"]})
+            return {"choices": [{"message": {"tool_calls": [{"id": "1", "function": {"name": "memory_read", "arguments": "{}"}}]}}]}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"U1_SETTINGS": tmp + "/s.json"}), \
+                patch.object(agent, "post_chat", fake), patch.object(agent, "build_system", return_value="sys"):
+            gen_settings.save({"llm": {"max_turns": 3, "temperature": 0.7, "system_extra": "Be terse."}})
+            store = MemoryStore(Path(tmp) / "m.sqlite")
+            job = store.create_job("t")
+            out = asyncio.run(agent._chat_turns({"model": "m"}, store, job, "q", [{"role": "system"}, {"role": "user"}], [], [], True, []))
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(sent[0]["temperature"], 0.7)
+        self.assertIn("Be terse.", sent[0]["system"])
+        self.assertIn("limit of 3", out["reply"])
+
+
 if __name__ == "__main__":
     unittest.main()

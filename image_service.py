@@ -26,6 +26,7 @@ use the Diffusers backend.
 import base64
 import gc
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -39,8 +40,9 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from lora import list_loras, lora_scale, lora_trigger, resolve_lora
-from prompts import IMAGE_NEGATIVE, image_prompt
+from prompts import IMAGE_NEGATIVE, image_prompt, image_redraft_prompt
 from u1_dev import enabled as dev_enabled, image_size
+import gen_settings
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("U1_IMAGE_PORT", "47834"))
@@ -723,19 +725,48 @@ def unload():
 # Generate paths
 # ---------------------------------------------------------------------------
 
+def flux_options(img2img=False):
+    """Size, steps and guidance for this run, from the Settings panel."""
+    chosen = gen_settings.overrides("image")
+    width = chosen.get("width") or chosen.get("height") or image_size()
+    height = chosen.get("height") or chosen.get("width") or image_size()
+    cfg = chosen.get("cfg", 1.0)
+    negative = chosen.get("negative") or IMAGE_NEGATIVE
+    # Flux only honours a negative prompt through true CFG, which doubles the work per step.
+    guidance = {"true_cfg_scale": cfg, "negative_prompt": negative} if cfg > 1 else {}
+    return {"width": width, "height": height, "guidance": guidance, "negative": negative,
+            "steps": chosen.get("img2img_steps", 10) if img2img else chosen.get("steps", 4),
+            "style": chosen.get("style"),
+            "denoise": chosen.get("denoise"),
+            "denoise_default": 0.4}
+
+
+def vllm_size():
+    """vLLM follows the same Auto size as Diffusers unless a size was chosen."""
+    chosen = gen_settings.overrides("image")
+    width = chosen.get("width") or chosen.get("height") or image_size()
+    return f"{width}x{chosen.get('height') or width}"
+
+
+def flux_text(prompt, system=None, redraft=False):
+    """Wrap a subject brief with the studio or redraft prefix."""
+    if redraft:
+        return image_redraft_prompt(prompt, system)
+    return image_prompt(prompt, system)
+
+
 def generate_vllm(prompt, dest, system=None, seed=42):
-    """Sample one 896x896 image through the vLLM OpenAI-style images API.
+    """Sample one square image through the vLLM OpenAI-style images API.
 
     Inputs: prompt; dest Path; optional system override; seed.
     Outputs: dict {file, prompt, backend}.
     Side effects: HTTP POST with 600 s timeout; writes dest from b64_json.
-    Units: size is fixed at 896x896 on this path (developer 512 applies
-    to Diffusers via image_size()).
+    Units: size comes from flux_options().
     """
     body = {
         "model": "u1-image",
-        "prompt": image_prompt(prompt, system),
-        "size": "896x896",
+        "prompt": flux_text(prompt, system),
+        "size": vllm_size(),
         "seed": int(seed),
         "n": 1,
     }
@@ -787,14 +818,15 @@ def generate_diffusers(prompt, dest, system=None, seed=42):
     Units: width/height in pixels from image_size().
     """
     import torch
-    steps = 4
+    opts = flux_options()
+    steps = opts["steps"]
     pipe = txt2img_pipeline()
     set_progress("generating", 0, steps, f"Flux step 0/{steps}")
     image = pipe(
-        image_prompt(prompt, system),
-        negative_prompt=IMAGE_NEGATIVE,
-        width=image_size(),
-        height=image_size(),
+        flux_text(prompt, system),
+        **{"negative_prompt": opts["negative"], **opts["guidance"]},
+        width=opts["width"],
+        height=opts["height"],
         guidance_scale=0.0,
         num_inference_steps=steps,
         max_sequence_length=256,
@@ -804,15 +836,15 @@ def generate_diffusers(prompt, dest, system=None, seed=42):
     image.save(dest)
     return {
         "file": str(dest),
-        "prompt": image_prompt(prompt, system),
+        "prompt": flux_text(prompt, system),
         "backend": "diffusers",
         "lora": STATE.get("lora") or "",
         "lora_scale": STATE.get("lora_scale", 1.0),
     }
 
 
-def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
-    """Flux img2img from a resized RGB draft. 8 steps, default strength 0.62.
+def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.4):
+    """Flux img2img from a resized RGB draft. 10 steps, default strength 0.40.
 
     Inputs: prompt; dest; source Path; optional system; seed; strength.
     Outputs: dict including source path and strength.
@@ -822,17 +854,24 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     """
     import torch
     from PIL import Image
-    size = image_size()
-    init = Image.open(source).convert("RGB").resize((size, size))
+    opts = flux_options(img2img=True)
+    # Settings denoise wins. Otherwise use the caller value, then 0.40.
+    if opts.get("denoise") is not None:
+        strength = opts["denoise"]
+    elif strength is None:
+        strength = opts.get("denoise_default", 0.4)
+    init = Image.open(source).convert("RGB").resize((opts["width"], opts["height"]))
     pipe = img2img_pipeline()
-    steps = 8
+    # Diffusers runs int(steps * strength) steps and fails when that is zero.
+    steps = max(opts["steps"], math.ceil(1 / float(strength)))
     set_progress("generating", 0, steps, f"Flux step 0/{steps}")
     image = pipe(
-        image_prompt(prompt, system),
+        flux_text(prompt, system, redraft=True),
         image=init,
         strength=float(strength),
-        width=size,
-        height=size,
+        width=opts["width"],
+        height=opts["height"],
+        **opts["guidance"],
         guidance_scale=0.0,
         num_inference_steps=steps,
         max_sequence_length=256,
@@ -842,7 +881,7 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     image.save(dest)
     return {
         "file": str(dest),
-        "prompt": image_prompt(prompt, system),
+        "prompt": flux_text(prompt, system, redraft=True),
         "backend": "diffusers-img2img",
         "source": str(source),
         "strength": float(strength),
@@ -851,7 +890,7 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.62):
     }
 
 
-def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.62, hold=False, draft=0, drafts=0):
+def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0):
     """Claim the GPU, sample one image, then hold or unload Flux.
 
     Inputs: prompt; dest; system; seed; LoRA name/scale/trigger; optional
@@ -869,6 +908,7 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     if cue:
         text = f"{cue}, {text}".strip(", ")
     source = resolve_source_image(image)
+    system = system or flux_options()["style"]
     from gpu_coord import claim, release
     claim("flux")
     held = False
@@ -995,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("lora_scale", 1.0),
                     payload.get("lora_trigger") or "",
                     payload.get("image") or payload.get("source") or "",
-                    payload.get("strength", 0.62),
+                    payload.get("strength", 0.4),
                     bool(payload.get("hold")),
                     payload.get("draft") or 0,
                     payload.get("drafts") or 0,
