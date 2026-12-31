@@ -818,9 +818,17 @@ function initMarkupViewer(canvas) {
   // Match the backing store to CSS size times devicePixelRatio, capped at 2.
     // devicePixelRatio capped at 2 so a 3x phone does not allocate a huge backing store.
   function resize() {
+    // Hidden steps set display:none, so clientWidth/Height become 0. Collapsing
+    // the backing store to 1x1 leaves Firefox with a blank viewer when the
+    // canvas is shown again, and ResizeObserver may not fire on that unhide.
+    if (!canvas.clientWidth || !canvas.clientHeight) return
     const ratio = Math.min(window.devicePixelRatio || 1, 2)
-    canvas.width = Math.max(1, Math.floor(canvas.clientWidth * ratio))
-    canvas.height = Math.max(1, Math.floor(canvas.clientHeight * ratio))
+    const width = Math.max(1, Math.floor(canvas.clientWidth * ratio))
+    const height = Math.max(1, Math.floor(canvas.clientHeight * ratio))
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
     draw()
   }
   // Redraw grid, compass, mesh, then the overlay. WebGL path uploads mesh.draw
@@ -1029,6 +1037,8 @@ function initMarkupViewer(canvas) {
     },
     // joints.js paintPins() calls this with the overlay list. Empty list clears the pins.
     setPins(list) { pins = list || []; paintPins() },
+    // Image-pipeline steps hide the canvas; call this after the slot is shown.
+    resize,
     mesh: () => mesh,
     selected: () => selected,
   }

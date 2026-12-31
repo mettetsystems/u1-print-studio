@@ -463,10 +463,10 @@ def set_draft_count(job_id, count=3):
 
 
 def set_recon(job_id, backend="triposr"):
-    """Store reconstruction backend: triposr or trellis. Raises ValueError otherwise."""
+    """Store reconstruction backend. Only TripoSR is available."""
     backend = str(backend or "triposr").strip().lower()
-    if backend not in {"triposr", "trellis"}:
-        raise ValueError("Reconstruction must be triposr or trellis")
+    if backend != "triposr":
+        raise ValueError("Reconstruction must be triposr")
     store = open_store()
     store.write(job_id, "decision", "recon_backend", backend, exact=True)
     return save_state(job_id, recon_backend=backend)

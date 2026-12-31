@@ -58,6 +58,10 @@ Choose Agentic CAD or Text-image-3D-PartCrafter for the current project. Design 
 
 The switch at the top of the studio opens a workspace for one pipeline. **Agentic CAD** keeps the model viewer beside four tabs: Design, Adjust, Joints and Files. **Image → 3D → Parts** walks through four steps (Describe, Review images, 3D mesh, Parts) and advances on its own as each stage finishes. Click any step to go back and iterate. **Pull parts into Agentic CAD** on the last step opens the parts in the CAD workspace.
 
+### Generation settings
+
+**⚙ Settings** in the header opens controls for each model: chat temperature, max turns, reply length, top P, top K and repeat penalty; Flux resolution, steps, CFG, denoise, seed and prompts; TripoSR resolution and sampling; PartCrafter steps, CFG, tokens and grid resolution; and joint clearance. Each pipeline step also links to its own group. Values are shared by all projects, saved in `data/u1-settings.json` and read at the start of every run. The Draft, Balanced and Quality presets replace all values, and settings can be exported to or imported from JSON. The available controls and their limits are defined in `gen_settings.py`.
+
 ### Articulation drafts and orientation
 
 The **Joints** tab in the Agentic CAD workspace creates a best-effort joint layout for a humanoid, mechanical or animorphic figure. It detects the type from the project description, or you can choose one. As soon as PartCrafter finishes, the studio creates the first joint draft on those parts, fitting one half of each joint into each side of a seam. A draft is also created when you first ask the CAD agent about joints or articulation. Projects without parts get a body template.
@@ -81,7 +85,7 @@ make pipeline
 make pod
 ```
 
-`make setup` and `make run` stay CPU-only. The image generator runs as a loopback endpoint on port 47834. It prefers vLLM-Omni when that environment exists, wakes the model for a task, then sleeps or unloads it before the next stage. If vLLM is not installed, the endpoint uses the local FLUX loader and still unloads after each task. The GPU coordinator on loopback port 47835 hands the RTX 5090 to one tenant at a time: Qwen for chat, Flux for drafts, and PartCrafter or TRELLIS.2-4B for later stages. Qwen sleeps in system RAM while Flux or PartCrafter runs, then wakes for the next reply. The app ships default chat and image system prompts that steer answers toward a later printable 3D model. After the GPU environments exist, `make pod` also starts the pipeline service on loopback port 47833, the image endpoint and the GPU coordinator. Use the pipeline form in the app. Wait for the current Flux draft to finish before sending another redraft. Review part seams, joint stock and clearances before printing.
+`make setup` and `make run` stay CPU-only. The image generator runs as a loopback endpoint on port 47834. It prefers vLLM-Omni when that environment exists, wakes the model for a task, then sleeps or unloads it before the next stage. If vLLM is not installed, the endpoint uses the local FLUX loader and still unloads after each task. The GPU coordinator on loopback port 47835 hands the RTX 5090 to one tenant at a time: Qwen for chat, Flux for drafts, and PartCrafter for later stages. Qwen sleeps in system RAM while Flux or PartCrafter runs, then wakes for the next reply. The app ships default chat and image system prompts that steer answers toward a later printable 3D model. After the GPU environments exist, `make pod` also starts the pipeline service on loopback port 47833, the image endpoint and the GPU coordinator. Use the pipeline form in the app. Wait for the current Flux draft to finish before sending another redraft. Review part seams, joint stock and clearances before printing.
 
 To steer Flux toward a genre or style, put a local `.safetensors` LoRA in `inputs/loras` or upload one in the pipeline form. Choose the LoRA, strength and optional trigger for the current project. The image endpoint loads that LoRA on top of Flux for the draft, then unloads both. LoRA drafts use the local Diffusers loader.
 
@@ -168,7 +172,7 @@ Local single-photo reconstruction for a Linux RTX 5090 desktop. Produces OBJ, ST
 
 I chose TripoSR for an accessible geometry-first pipeline. Its code and weights are MIT licensed, it outputs a mesh directly and upstream reports about 6 GB VRAM with defaults. Setup downloads config.yaml and model.ckpt automatically. Background removal may download its own weights on first use.
 
-[Microsoft TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) is the second reconstruction option. Install it with `make setup-trellis`. TRELLIS.2 itself is MIT licensed. It needs the RTX 5090, native CUDA extensions, and two helper models with separate terms: DINOv3 and RMBG-2.0. Choose TripoSR or TRELLIS.2-4B in the image pipeline form. TripoSR remains the default. No comparative print benchmark was run.
+The image pipeline reconstructs with TripoSR. [Microsoft TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) is not a selectable option here: a run needs gated DINOv3 and RMBG-2.0 weights that are not on this machine, and those downloads returned HTTP 403. `make setup-trellis` remains available if those helper models are obtained later.
 
 ## Desktop setup
 

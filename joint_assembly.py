@@ -573,7 +573,7 @@ def assemble(plan, root, clearance=0.25, target=60000):
     return bodies, hardware, notes
 
 
-def write_assembly(plan, root, out_dir, prefix, only=""):
+def write_assembly(plan, root, out_dir, prefix, only="", clearance=0.25, target=60000):
     """Write each requested part (and a combined assembly) centered on the U1 grid.
 
     Inputs: plan, root, output folder, filename prefix, only (name, list, or "").
@@ -585,7 +585,7 @@ def write_assembly(plan, root, out_dir, prefix, only=""):
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    bodies, hardware, notes = assemble(plan, root)
+    bodies, hardware, notes = assemble(plan, root, clearance, target)
     wanted = [only] if isinstance(only, str) and only else list(only or [])
     files, frames, whole = [], {}, []
     # separate objects are pinned STLs in their own frame; they are written

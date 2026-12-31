@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from gpu_assign import assign, find_5090, route, sufficient
 from mini_pipeline import craft_pipeline, status
-from prompts import catalog, chat_system, image_prompt
+from prompts import catalog, chat_system, image_prompt, image_redraft_prompt
 import image_service
 
 
@@ -66,6 +66,7 @@ class Tests(unittest.TestCase):
         self.assertIn("partcrafter_env", report)
         self.assertIn("trellis_env", report)
         self.assertIn("recon_backends", report)
+        self.assertNotIn("trellis", report["recon_backends"])
         self.assertIn("gpus", report)
 
     def test_partcrafter_writes_plain_upright_parts(self):
@@ -113,8 +114,15 @@ class Tests(unittest.TestCase):
         self.assertIn("printable 3D model", prompts["chat"])
         self.assertIn("Flux draft", prompts["chat"])
         self.assertIn("reconstruction-ready", prompts["image"])
+        self.assertIn("soft even studio lighting", prompts["image"])
+        self.assertIn("plain neutral background", prompts["image"])
         text = image_prompt("a small owl figurine")
         self.assertIn("Subject: a small owl figurine", text)
+        self.assertIn("rim light", text)
+        redraft = image_redraft_prompt("a small owl figurine. Apply this revision: rounder ears")
+        self.assertIn("Subject: a small owl figurine. Apply this revision: rounder ears", redraft)
+        self.assertIn("silhouette", redraft)
+        self.assertIn("viewpoint", redraft)
         self.assertIn("millimeters", chat_system("skill body"))
 
     def test_gpu_coordinator_hands_off_qwen_and_flux(self):
@@ -205,19 +213,19 @@ class Tests(unittest.TestCase):
                 self.assertIn("system memory", str(exc))
 
     def test_developer_mode_uses_smaller_drafts(self):
-        """Protects U1_DEV aliases, 512 vs 896 drafts, draft count 3,
+        """Protects U1_DEV aliases, 512 vs 768 drafts, draft count 3,
         clamp ranges, and PartCrafter token/octree maps for 384 and 512.
         """
         from u1_dev import chat_alias, draft_count, enabled, image_size
-        with patch.dict(os.environ, {"U1_DEV": "1", "U1_DRAFT_COUNT": ""}, clear=False):
+        with patch.dict(os.environ, {"U1_DEV": "1", "U1_DRAFT_COUNT": "", "U1_IMAGE_SIZE": ""}, clear=False):
             self.assertTrue(enabled())
             self.assertEqual(chat_alias(), "Qwen2.5-7B-Instruct")
             self.assertEqual(image_size(), 512)
             self.assertEqual(draft_count(), 3)
-        with patch.dict(os.environ, {"U1_DEV": "0", "U1_DRAFT_COUNT": ""}, clear=False):
+        with patch.dict(os.environ, {"U1_DEV": "0", "U1_DRAFT_COUNT": "", "U1_IMAGE_SIZE": ""}, clear=False):
             self.assertFalse(enabled())
             self.assertEqual(chat_alias(), "Qwen3-32B-Q4_K_M")
-            self.assertEqual(image_size(), 896)
+            self.assertEqual(image_size(), 768)
             self.assertEqual(draft_count(), 3)
         from u1_dev import clamp_draft_count, clamp_mesh_detail
         self.assertEqual(clamp_draft_count(0), 1)

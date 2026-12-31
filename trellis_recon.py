@@ -116,9 +116,18 @@ def reconstruct(image_path, dest_stl, longest_mm=100, resolution=384):
     image = Image.open(image_path).convert("RGBA")
     pipeline = Trellis2ImageTo3DPipeline.from_pretrained(str(weights_dir()))
     pipeline.cuda()
-    pipeline_type = trellis_pipeline_type(resolution)
+    import gen_settings
+    chosen = gen_settings.overrides("recon")
+    pipeline_type = chosen.get("trellis_type") or trellis_pipeline_type(resolution)
+    sampler = {}
+    if "trellis_steps" in chosen:
+        sampler["steps"] = chosen["trellis_steps"]
+    if "trellis_cfg" in chosen:
+        sampler["guidance_strength"] = chosen["trellis_cfg"]
+    seed = gen_settings.pick_seed("recon", "trellis_seed")
     try:
-        mesh = pipeline.run(image, pipeline_type=pipeline_type)[0]
+        mesh = pipeline.run(image, pipeline_type=pipeline_type, seed=seed,
+                            sparse_structure_sampler_params=dict(sampler), shape_slat_sampler_params=dict(sampler))[0]
     except Exception:
         # Older vendor builds may not accept pipeline_type; retry with
         # the library default.

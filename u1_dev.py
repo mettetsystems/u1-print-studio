@@ -43,18 +43,20 @@ def image_size():
     """Flux square draft size in pixels.
 
     Inputs: none; U1_IMAGE_SIZE overrides, otherwise developer mode picks 512
-    and production picks 896.
-    Outputs: int in [256, 896].
+    and production picks 768.
+    Outputs: int in [256, 1024].
     Side effects: none.
     Units: pixels on each side of the square PNG.
     """
     raw = os.environ.get("U1_IMAGE_SIZE", "").strip()
     if raw.isdigit():
         # Clamp so a typo cannot request a 4k draft or a tiny thumbnail.
-        return max(256, min(896, int(raw)))
-    # 512 keeps Flux drafts small enough to sit beside a rebuild; 896 is
-    # the production reconstruction-ready size used by the Diffusers path.
-    return 512 if enabled() else 896
+        # 1024 matches the Quality preset; TripoSR still conditions at 512.
+        return max(256, min(1024, int(raw)))
+    # 512 keeps Flux drafts small enough to sit beside a rebuild. 768 is
+    # 1.5x TripoSR's 512 conditioner: enough extra pixels for a clean
+    # silhouette after background removal, without the 896 or 1024 jump.
+    return 512 if enabled() else 768
 
 
 def clamp_mesh_detail(value, default=384):

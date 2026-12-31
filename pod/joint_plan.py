@@ -71,7 +71,8 @@ def _geometry(job):
         if not Path(python).is_file():
             raise RuntimeError("Joint geometry needs manifold3d. Run make setup.")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
-        json.dump({"root": str(project_root()), **job}, handle)
+        import gen_settings
+        json.dump({"root": str(project_root()), "tuning": gen_settings.overrides("joints"), **job}, handle)
     try:
         done = subprocess.run([python, str(APP / "joint_build.py"), handle.name], capture_output=True, text=True, timeout=600)
     finally:

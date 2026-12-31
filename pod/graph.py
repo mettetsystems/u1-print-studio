@@ -198,6 +198,15 @@ def prepare(state: JobState) -> JobState:
     }
 
 
+def max_retries():
+    """Retry budget from the Settings panel, defaulting to MAX_RETRIES."""
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import gen_settings
+    return gen_settings.overrides("llm").get("retries", MAX_RETRIES)
+
+
 async def first_joint_draft(job_id):
     """Fit the first joint draft onto freshly made PartCrafter parts.
 
@@ -354,7 +363,7 @@ async def run_code_3d(state: JobState) -> JobState:
         # then becomes failed. The exception text is stored as a rejection.
         retries = int(state.get("retries") or 0) + 1
         store.write(state["job_id"], "rejection", "code-3d", str(exc)[:400], exact=True)
-        return {"stage": "failed" if retries > MAX_RETRIES else "code-3d", "error": str(exc)[:400], "retries": retries}
+        return {"stage": "failed" if retries > max_retries() else "code-3d", "error": str(exc)[:400], "retries": retries}
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +447,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
       awaiting_approval or done with a pipeline_id: full Qwen redraft
       otherwise: first Flux draft from a new brief
     hold=True on LoRA/count fields keeps Flux loaded between review turns.
-    Image-to-image redrafts pass the selected image at strength 0.62.
+    Image-to-image redrafts pass the selected image at the settings denoise, default 0.40.
     Failures increment retries like run_code_3d. Returns stage await_review,
     inspect, text-image-3d (retry) or failed.
     """
@@ -525,7 +534,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 "image": review.get("draft_image"),
                 "longest_mm": 100,
                 "resolution": review.get("mesh_detail") if review.get("mesh_detail") is not None else 384,
-                "recon_backend": review.get("recon_backend") or "triposr",
+                "recon_backend": "triposr",
                 "job_id": job_id,
                 "project_name": lora_spec.get("project_name") or "",
             })
@@ -590,7 +599,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             }
             if selected:
                 redraft["image"] = selected
-                redraft["strength"] = 0.62
+                redraft["strength"] = 0.4
             try:
                 from artifacts import save_state
                 save_state(job_id, pipeline_id=key, review="drafting")
@@ -611,7 +620,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 raise RuntimeError(report.get("error") or "Flux redraft failed")
             image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
             image = image_stage.get("file")
-            record_draft(job_id, key, image, brief, seed=report.get("seed") or 43, images=image_stage.get("files") or [])
+            record_draft(job_id, key, image, brief, seed=report.get("seed", 43), images=image_stage.get("files") or [])
             if selected:
                 reply = (
                     "I revised the selected Flux image from your feedback and the draft artifacts.\n"
@@ -647,7 +656,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             raise RuntimeError(report.get("error") or "Flux draft failed")
         image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
         image = image_stage.get("file")
-        record_draft(job_id, key, image, brief, seed=report.get("seed") or 42, images=image_stage.get("files") or [])
+        record_draft(job_id, key, image, brief, seed=report.get("seed", 42), images=image_stage.get("files") or [])
         return {
             "stage": "await_review",
             "pipeline": {"id": key, **report},
@@ -662,7 +671,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
     except Exception as exc:
         retries = int(state.get("retries") or 0) + 1
         store.write(job_id, "rejection", "text-image-3d", str(exc)[:400], exact=True)
-        next_stage = "failed" if retries > MAX_RETRIES else "text-image-3d"
+        next_stage = "failed" if retries > max_retries() else "text-image-3d"
         return {"stage": next_stage, "error": str(exc)[:400], "retries": retries,
                 "reply": f"Image review stage failed: {exc}"}
 

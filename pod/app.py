@@ -313,7 +313,7 @@ def project_payload(job):
     item["lora_trigger"] = state.get("lora_trigger") or ""
     from artifacts import design_request_allowed
     item["design_request"] = design_request_allowed(job["id"])
-    item["recon_backend"] = state.get("recon_backend") or "triposr"
+    item["recon_backend"] = "triposr"
     item["draft_count"] = state.get("draft_count") if state.get("draft_count") is not None else 3
     item["mesh_detail"] = state.get("mesh_detail") if state.get("mesh_detail") is not None else 384
     item["mesh_file"] = state.get("mesh_file") or ""
@@ -396,7 +396,7 @@ async def projects_draft_count(request: Request):
 
 
 async def projects_recon(request: Request):
-    """POST /api/projects/{id}/recon — set triposr or trellis.
+    """POST /api/projects/{id}/recon — set the reconstruction backend to TripoSR.
 
     Body: {"recon_backend"|"backend": str}. Returns project_payload.
     """
@@ -678,7 +678,7 @@ async def projects_simple_redraft(request: Request):
     Body: {"feedback"|"prompt", optional "image"}. Requires review in
     awaiting_approval, awaiting_mesh or done, and an existing pipeline_id.
     Keeps Flux loaded (hold True). If a draft is chosen, sends that image
-    at strength 0.62. Waits for awaiting_approval, then record_draft.
+    at denoise 0.40. Waits for awaiting_approval, then record_draft.
     On failure restores review to awaiting_approval and returns 503.
     Success returns project_payload plus stage, route, reply, pipeline.
     """
@@ -725,7 +725,7 @@ async def projects_simple_redraft(request: Request):
         }
         if selected:
             redraft["image"] = selected
-            redraft["strength"] = 0.62
+            redraft["strength"] = 0.4
         try:
             from artifacts import save_state
             save_state(job_id, pipeline_id=key, review="drafting")
@@ -735,7 +735,7 @@ async def projects_simple_redraft(request: Request):
                 raise RuntimeError(report.get("error") or "Simple Flux redraft failed")
             image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
             image = image_stage.get("file")
-            record_draft(job_id, key, image, brief or prompt, seed=report.get("seed") or 43, images=image_stage.get("files") or [])
+            record_draft(job_id, key, image, brief or prompt, seed=report.get("seed", 43), images=image_stage.get("files") or [])
         except Exception as exc:
             save_state(job_id, review="awaiting_approval")
             append_conversation(job_id, "agent", str(exc)[:800], channel="pipeline")
@@ -768,7 +768,7 @@ def pipeline_form(payload, state):
         "longest_mm": float(payload.get("longest_mm") or 100),
         "resolution": int(payload.get("resolution") or state.get("mesh_detail") or 384),
         "num_parts": int(payload.get("num_parts") or 9),
-        "recon_backend": payload.get("recon_backend") or state.get("recon_backend") or "triposr",
+        "recon_backend": "triposr",
         "job_id": state.get("job_id") or "",
         "project_name": state.get("project_name") or "",
     }
@@ -1257,7 +1257,52 @@ async def project_joints_action(request: Request):
 # Route table and process entry
 # ---------------------------------------------------------------------------
 
+def _settings():
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import gen_settings
+    return gen_settings
+
+
+def _settings_view():
+    """Settings schema and values, plus what Auto currently resolves to."""
+    view = _settings().describe()
+    size = 512 if sandbox_status().get("dev") else 768
+    view["auto"] = {"image": {"width": size, "height": size}}
+    return view
+
+
+async def settings_index(_request):
+    """GET /api/settings: schema, stored overrides and preset names."""
+    return JSONResponse(_settings_view())
+
+
+async def settings_save(request: Request):
+    """POST /api/settings with {values: {group: {key: value}}}, {preset} or {reset: group}."""
+    gs = _settings()
+    payload = await request.json()
+    try:
+        if payload.get("preset"):
+            if payload["preset"] not in gs.PRESETS:
+                raise ValueError("Unknown preset")
+            gs.save(gs.PRESETS[payload["preset"]], replace=True)
+        elif payload.get("reset"):
+            group = payload["reset"]
+            if group not in gs.FIELDS:
+                raise ValueError("Unknown settings group")
+            gs.save({group: {key: None for key in gs.FIELDS[group]}})
+        else:
+            gs.save(payload.get("values") or {})
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    return JSONResponse(_settings_view())
+
+
 app = Starlette(routes=[
+    Route("/settings.js", lambda _r: Response((HERE / "settings.js").read_text(encoding="utf-8"), media_type="application/javascript", headers={"Cache-Control": "no-store"})),
+    Route("/api/settings", settings_index),
+    Route("/api/settings", settings_save, methods=["POST"]),
     Route("/joints.js", joints_script),
     Route("/joints/{kind}.svg", joint_icon),
     Route("/api/joints", joints_catalog),
