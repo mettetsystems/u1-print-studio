@@ -23,6 +23,7 @@ help: ## List project commands
 # CPU-only CadQuery environment in .cad. No CUDA, no model weights.
 setup: ## Install CPU-only CAD tools
 	bash desktop.sh setup-cad
+	.cad/bin/python vendor_assets.py setup
 
 # CPU-only studio on U1_PORT. desktop.sh sets U1_CAD_ONLY=1 and runs studio.py
 # with .cad/bin/python.
@@ -51,7 +52,7 @@ setup-image: ## Install only the GPU image-to-3D environment
 setup-trellis: ## Install TRELLIS.2-4B as a second image-to-3D option
 	bash setup-trellis.sh
 
-# FLUX.1-schnell / Diffusers environment in .text.
+# FLUX.1 Schnell and FLUX.2 Klein / Diffusers environment in .text.
 setup-text: ## Install only the text-to-image environment
 	bash setup-text.sh
 
@@ -65,11 +66,11 @@ setup-vllm: ## Install vLLM-Omni for the load/unload image endpoint
 
 # Loopback image endpoint (default port 47834). Loads Flux, then unloads it.
 image: ## Start the local image endpoint that loads and offloads between tasks
-	python3 image_service.py
+	$(or $(wildcard .text/bin/python),python3) image_service.py
 
 # Loopback image-to-3D-to-parts pipeline (default port 47833).
 pipeline: ## Start the local image to 3D to parts pipeline service
-	python3 pipeline_service.py
+	$(or $(wildcard .cad/bin/python),python3) pipeline_service.py
 
 # Loopback GPU coordinator (default port 47835). Hands the 5090 to one tenant.
 gpu-coord: ## Start the loopback GPU coordinator for Qwen, Flux and PartCrafter
@@ -89,13 +90,14 @@ test-skill: ## Check the standalone prompt, archive and checksums
 	python3 offline/package_skill.py --check
 
 # Local suite used after CPU setup. Does not run test-gpu or test-mcp.
-test: test-ui test-cad test-skill test-pod test-pipeline ## Run local tests with Node and CadQuery
+test: test-ui test-cad test-skill test-pod test-pipeline test-recovery test-stress ## Run local tests with Node and CadQuery
 
 # Node checks for the WebGL viewer, parts planner, and pod markup helpers.
 test-ui: ## Test viewer and parts planner
 	node viewer.test.js
 	node sheet.test.js
 	node pod/markup.test.js
+	node pod/health.test.js
 
 # CadQuery unit tests plus cad_tools.py --test (STEP round trips).
 test-cad: ## Test CPU studio, geometry and STEP exports
@@ -108,8 +110,9 @@ test-gpu: ## Test desktop environment and STL export without inference
 	.venv/bin/python pipeline.py --test
 
 # Spawns the local CAD MCP and writes example STEP/STL files under outputs/.
-test-mcp: ## Generate example parts through local CAD MCP
+test-mcp: ## Test local CAD, AI endpoint bridge and MCP tools
 	.cad/bin/python check_cad_mcp.py
+	.cad/bin/python -m unittest test_cpu_agent
 
 # Registers cad_tools.py as Codex MCP u1-cad. Requires make setup first.
 register-cad: ## Register CAD MCP with Codex
@@ -157,7 +160,7 @@ pod-dev: ## Start the pod with smaller developer models that fit beside a rebuil
 
 # Stops the pod and host studio services before rebuilding the image so the
 # build does not compete with those processes for memory.
-pod-build: ## Rebuild the pod image after stopping the pod and local studio services
+pod-build: check-pod-assets ## Rebuild the pod image after stopping the pod and local studio services
 	bash pod/stop.sh
 	podman build -t localhost/u1-design-local:offline -f pod/Containerfile .
 
@@ -168,12 +171,12 @@ pod-stop: ## Stop the pod, Qwen, Flux, pipeline and GPU coordinator
 
 # Discovery, skill packaging, and MCP inventory checks. No GPU inference.
 test-pod: ## Check local discovery, skill packaging and MCP inventory
-	python3 pod/test_pod.py
+	.cad/bin/python pod/test_pod.py
 
 # GPU assignment and part-export checks without running Flux or reconstruction.
 test-pipeline: ## Check GPU assignment and part export without inference
-	python3 mini_pipeline.py --test
-	python3 -m unittest test_pipeline test_settings
+	.cad/bin/python mini_pipeline.py --test
+	.cad/bin/python -m unittest test_pipeline test_settings test_vendors test_image_profiles
 
 # Saves localhost/u1-design-local:offline to u1-design-local-offline.tar.
 # Prefers podman, then docker.
@@ -193,3 +196,48 @@ export SCRIPT
 blender-script: ## Run a trusted local Blender script with SCRIPT=path/to/file.py
 	@test -n "$$SCRIPT" || { echo 'Supply SCRIPT=path/to/file.py'; exit 2; }
 	BLENDER_USER_RESOURCES="$$PWD/vendor/roxy-config" PYTHONPATH="$$PWD/vendor/roxy-blender" .cad/bin/python "$$SCRIPT"
+
+.PHONY: doctor status benchmark test-recovery test-stress
+doctor: ## Check CPU dependencies and report optional GPU assets
+	python3 diagnostics.py doctor
+
+status: ## Show local service health, GPU usage and memory
+	python3 diagnostics.py status
+
+benchmark: ## Time CPU job persistence and summarize recorded stage durations
+	python3 diagnostics.py benchmark
+
+test-recovery: ## Test job recovery, cancellation and GPU handoffs without inference
+	.cad/bin/python -m unittest test_runtime.Recovery
+
+test-stress: ## Exercise concurrent submissions and dashboard refreshes without inference
+	.cad/bin/python -m unittest test_runtime.Stress
+
+.PHONY: test-orca
+test-orca: ## Test bundled Orca MCP on a temporary spacer using the installed slicer
+	.cad/bin/python check_orca_mcp.py
+
+.PHONY: setup-freecad test-freecad
+setup-freecad: ## Install the verified FreeCAD console in vendor/ on Linux x86_64
+	bash setup-freecad.sh
+
+test-freecad: ## Test local FreeCAD MCP document creation, mesh import and STEP export
+	.cad/bin/python check_freecad_mcp.py
+
+.PHONY: register-freecad-local
+register-freecad-local: ## Register the bundled headless FreeCAD MCP with Codex
+	@test -x .cad/bin/python || { echo 'Run make setup first'; exit 1; }
+	codex mcp add u1-freecad --env U1_CAD_ONLY=1 --env U1_ROOT="$(CURDIR)" -- "$(CURDIR)/.cad/bin/python" "$(CURDIR)/pod/mcp_freecad.py"
+
+.PHONY: check-vendors check-pod-assets
+check-vendors: ## Check host vendor assets without installing anything
+	python3 vendor_assets.py host
+
+check-pod-assets: ## Validate build inputs and configured host mounts before stopping services
+	python3 vendor_assets.py build
+
+.PHONY: setup-profile
+PROFILE ?= balanced
+setup-profile: ## Download one image profile after setup-text (PROFILE=fast|balanced|quality|legacy)
+	@test -x .text/bin/python || { echo "Run make setup-text first"; exit 1; }
+	.text/bin/python image_profiles.py "$(PROFILE)"

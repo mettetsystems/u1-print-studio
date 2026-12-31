@@ -124,7 +124,13 @@ start_service() {
   fi
   # setsid starts a new session so stop.sh can signal the whole process group.
   # stdin is closed; stdout and stderr go to the log file.
-  setsid python3 "$ROOT/$script" >"$logfile" 2>&1 < /dev/null &
+  local interpreter=python3
+  if [[ "$script" == image_service.py && -x "$ROOT/.text/bin/python" ]]; then
+    interpreter="$ROOT/.text/bin/python"
+  elif [[ "$script" == pipeline_service.py && -x "$ROOT/.cad/bin/python" ]]; then
+    interpreter="$ROOT/.cad/bin/python"
+  fi
+  setsid "$interpreter" "$ROOT/$script" >"$logfile" 2>&1 < /dev/null &
   echo $! > "$pidfile"
   # Poll up to 50 times at 0.2 s (~10 s). Timeout returns 1 but leaves the
   # process running; stop.sh is responsible for later cleanup.

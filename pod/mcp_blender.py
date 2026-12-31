@@ -11,6 +11,7 @@
 
 import json
 import shutil
+import os
 import subprocess
 import sys
 from uuid import uuid4
@@ -18,6 +19,12 @@ from uuid import uuid4
 from mcp.server.fastmcp import FastMCP
 
 from mcp_runtime import ROOT, outputs, rel, safe_path
+
+BPY = ROOT / "vendor/roxy-blender"
+
+
+def use_bpy():
+    return not shutil.which("blender") and (BPY / "bpy").is_dir()
 
 server = FastMCP("blender")
 
@@ -50,12 +57,21 @@ def run_blender(script_text, blend=None):
     script = folder / "script.py"
     # UTF-8 source. Embedded tool scripts are built by the tools below.
     script.write_text(script_text, encoding="utf-8")
-    cmd = [blender_bin(), "--background"]
-    # blend is a Path already checked by the calling tool, or None.
-    if blend:
-        cmd.append(str(blend))
-    cmd += ["--python", str(script)]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    env = os.environ.copy()
+    if use_bpy():
+        env.update(PYTHONPATH=str(BPY), BLENDER_USER_RESOURCES=str(ROOT / "vendor/roxy-config"))
+        runner = "import bpy,runpy,sys; "
+        if blend:
+            runner += "bpy.ops.wm.open_mainfile(filepath=sys.argv[2], use_scripts=False); "
+        cmd = [sys.executable, "-c", runner + "runpy.run_path(sys.argv[1], run_name='__main__')", str(script)]
+        if blend:
+            cmd.append(str(blend))
+    else:
+        cmd = [blender_bin(), "--background", "--disable-autoexec"]
+        if blend:
+            cmd.append(str(blend))
+        cmd += ["--python-exit-code", "1", "--python", str(script)]
+    result = subprocess.run(cmd, env=env, timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True)
     log = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     (folder / "run.log").write_text(log, encoding="utf-8")
     # Non-zero exit raises RuntimeError with the last 2000 log characters.
@@ -68,11 +84,13 @@ def run_blender(script_text, blend=None):
 @server.tool()
 def blender_status() -> dict:
     """Report whether headless Blender is available."""
+    if use_bpy():
+        return {"available": True, "binary": None, "runtime": "bpy"}
     # blender_status does not raise when blender is missing; available is False.
     path = shutil.which("blender")
     version = None
     if path:
-        version = subprocess.run([path, "--version"], capture_output=True, text=True).stdout.splitlines()[:1]
+        version = subprocess.run([path, "--version"], timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True).stdout.splitlines()[:1]
         version = version[0] if version else path
     return {"available": bool(path), "binary": path, "version": version}
 
@@ -140,7 +158,10 @@ for obj in meshes:
 if not meshes:
     raise SystemExit('No mesh objects')
 bpy.context.view_layer.objects.active = meshes[0]
-bpy.ops.export_mesh.stl(filepath={str(dest)!r}, use_selection=True, global_scale=1.0)
+if hasattr(bpy.ops.wm, "stl_export"):
+    bpy.ops.wm.stl_export(filepath={str(dest)!r}, export_selected_objects=True, global_scale=1.0)
+else:
+    bpy.ops.export_mesh.stl(filepath={str(dest)!r}, use_selection=True, global_scale=1.0)
 """
     # The .blend is opened via run_blender's blend argument before the export script.
     folder, log = run_blender(script, blend)

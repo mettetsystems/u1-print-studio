@@ -133,7 +133,7 @@ else
   # Search user and system prefixes for Orca or Snapmaker Orca names and AppImages.
   # head -n 1 keeps the first match. find errors are discarded; || true keeps set -e
   # from aborting when find itself returns non-zero.
-  ORCA_HOST="$(find "$HOME/.local" "$HOME/Applications" /opt /usr/local -type f \( -iname 'orca-slicer' -o -iname 'Snapmaker_Orca*' -o -iname '*OrcaSlicer*.AppImage' \) 2>/dev/null | head -n 1 || true)"
+  ORCA_HOST="$(find "$HOME/.local" "$HOME/Applications" /opt /usr/local -type f ! -path '*/flatpak/*' \( -iname 'orca-slicer' -o -iname 'Snapmaker_Orca*' -o -iname '*OrcaSlicer*.AppImage' \) 2>/dev/null | head -n 1 || true)"
 fi
 
 # Sidecar GGUF: use U1_MODEL_GGUF if set. Otherwise, if discover.py did not

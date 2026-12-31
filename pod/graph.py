@@ -18,6 +18,7 @@ not try to phone home.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -401,7 +402,7 @@ def pipeline_busy(report):
 
 
 async def wait_for_pipeline(key, wanted, store, job_id):
-    """Poll GET /jobs/{key} up to 600 times, 2 seconds apart (~20 minutes).
+    """Poll GET /jobs/{key} up to 1050 times, 2 seconds apart (~35 minutes).
 
     Stops when state is in `wanted` or "failed". Each poll writes
     pipeline_state into memory. Returns the last report even if the wait
@@ -409,10 +410,15 @@ async def wait_for_pipeline(key, wanted, store, job_id):
     """
     import asyncio
     report = {}
-    for _ in range(600):
-        report = pipeline_request(f"/jobs/{key}")
+    previous = None
+    for _ in range(1050):
+        report = await asyncio.to_thread(pipeline_request, f"/jobs/{key}")
         stage_name = report.get("state")
-        store.write(job_id, "decision", "pipeline_state", stage_name or "unknown", exact=True)
+        if previous != stage_name:
+            store.write(job_id, "decision", "pipeline_state", stage_name or "unknown", exact=True)
+            previous = stage_name
+        if stage_name == "cancelled":
+            raise InterruptedError("Cancelled by user")
         if stage_name in wanted or stage_name == "failed":
             break
         await asyncio.sleep(2)
@@ -473,6 +479,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         review = load_state(job_id)
         packet = context_packet(job_id, query=prompt)
         lora_spec = {
+            "image_profile": review.get("image_profile", "auto"),
             "lora": review.get("lora") or "",
             "lora_scale": review.get("lora_scale") if review.get("lora_scale") is not None else 1.0,
             "lora_trigger": review.get("lora_trigger") or "",
@@ -483,7 +490,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         # Branch: a reconstructed mesh is waiting. First check whether the pipeline is busy.
         if review.get("review") == "awaiting_mesh":
             key = review.get("pipeline_id")
-            current = pipeline_request(f"/jobs/{key}") if key else {}
+            current = await asyncio.to_thread(pipeline_request, f"/jobs/{key}") if key else {}
             # Branch: mesh reconstruction still running. End the turn with await_review.
             if pipeline_busy(current):
                 return {
@@ -498,7 +505,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 if not review.get("mesh_file"):
                     raise RuntimeError("Review the reconstructed mesh before PartCrafter")
                 record_mesh_approval(job_id)
-                pipeline_request(f"/jobs/{key}/parts", {
+                await asyncio.to_thread(pipeline_request, f"/jobs/{key}/parts", {
                     "longest_mm": 100,
                     "num_parts": 9,
                     "job_id": job_id,
@@ -530,7 +537,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 raise RuntimeError("Approve a Flux image before starting 3D")
             record_approval(job_id)
             key = review.get("pipeline_id")
-            pipeline_request(f"/jobs/{key}/approve", {
+            await asyncio.to_thread(pipeline_request, f"/jobs/{key}/approve", {
                 "image": review.get("draft_image"),
                 "longest_mm": 100,
                 "resolution": review.get("mesh_detail") if review.get("mesh_detail") is not None else 384,
@@ -551,7 +558,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         if review.get("review") == "done" and review.get("mesh_file") and ("partcrafter" in prompt.lower() or APPROVE_RE.search(prompt)):
             key = review.get("pipeline_id")
             record_mesh_approval(job_id)
-            pipeline_request(f"/jobs/{key}/parts", {
+            await asyncio.to_thread(pipeline_request, f"/jobs/{key}/parts", {
                 "longest_mm": 100,
                 "num_parts": 9,
                 "job_id": job_id,
@@ -573,7 +580,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
         if review.get("review") in {"awaiting_approval", "done"} and review.get("pipeline_id"):
             selected = review.get("draft_image") if review.get("draft_chosen") else ""
             key = review.get("pipeline_id")
-            current = pipeline_request(f"/jobs/{key}") if key else {}
+            current = await asyncio.to_thread(pipeline_request, f"/jobs/{key}") if key else {}
             # Branch: redraft requested while the pipeline is busy. Ask the user to wait.
             if pipeline_busy(current):
                 return {
@@ -584,7 +591,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                     "reply": "A Flux draft is already running for this project. Wait for it to finish, then send feedback again.",
                 }
             append_feedback(job_id, prompt)
-            brief = draft_brief(
+            brief = await asyncio.to_thread(draft_brief,
                 read_text(job_id, "request.txt") or prompt,
                 feedback=prompt,
                 previous=read_text(job_id, "brief.txt"),
@@ -603,10 +610,10 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             try:
                 from artifacts import save_state
                 save_state(job_id, pipeline_id=key, review="drafting")
-                pipeline_request(f"/jobs/{key}/redraft", redraft)
+                await asyncio.to_thread(pipeline_request, f"/jobs/{key}/redraft", redraft)
             except RuntimeError as exc:
                 if "Wait for the current Flux draft" in str(exc) or "already running" in str(exc).lower():
-                    current = pipeline_request(f"/jobs/{key}") if key else current
+                    current = await asyncio.to_thread(pipeline_request, f"/jobs/{key}") if key else current
                     return {
                         "stage": "await_review",
                         "pipeline": current,
@@ -643,9 +650,9 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             }
         # Fall-through branch: first Flux draft from a new brief. No previous pipeline_id
         # review state matched the branches above.
-        brief = draft_brief(prompt, packet=packet)
+        brief = await asyncio.to_thread(draft_brief, prompt, packet=packet)
         record_brief(job_id, brief)
-        started = pipeline_request("/jobs", {"prompt": prompt, "brief": brief, "stage": "draft", "job_id": job_id, **lora_spec})
+        started = await asyncio.to_thread(pipeline_request, "/jobs", {"prompt": prompt, "brief": brief, "stage": "draft", "job_id": job_id, **lora_spec})
         key = started.get("id")
         if not key:
             raise RuntimeError(started.get("error") or "Flux draft did not start")
@@ -671,7 +678,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
     except Exception as exc:
         retries = int(state.get("retries") or 0) + 1
         store.write(job_id, "rejection", "text-image-3d", str(exc)[:400], exact=True)
-        next_stage = "failed" if retries > max_retries() else "text-image-3d"
+        next_stage = "failed" if isinstance(exc, InterruptedError) or retries > max_retries() else "text-image-3d"
         return {"stage": next_stage, "error": str(exc)[:400], "retries": retries,
                 "reply": f"Image review stage failed: {exc}"}
 

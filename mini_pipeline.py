@@ -35,6 +35,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import gen_settings
+from stage_runtime import check_cancel, run_model, run_stage, timeout_for
 from asset_names import generation_stem, next_generation_folder, project_folder
 from gpu_assign import assign, route, visible
 from u1_dev import clamp_draft_count, clamp_mesh_detail, draft_count
@@ -208,7 +209,7 @@ def _run(args, log, env=None):
     merged.update(env or {})
     merged.setdefault("HF_HUB_OFFLINE", os.environ.get("U1_OFFLINE", "0"))
     with log.open("a", encoding="utf-8") as stream:
-        result = subprocess.run(args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, env=merged)
+        result = run_stage("image", args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, env=merged)
     if result.returncode:
         raise RuntimeError(f"Stage failed. See {log}")
 
@@ -227,7 +228,7 @@ def image_endpoint():
 # Flux image generation
 # ---------------------------------------------------------------------------
 
-def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0):
+def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0, image_profile="auto", samples=None):
     """Ask the image endpoint for one Flux PNG, with a CLI fallback.
 
     Inputs: prompt; dest Path; gpu assignment dict; seed; optional LoRA
@@ -258,16 +259,21 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         "hold": bool(hold),
         "draft": int(draft or 0),
         "drafts": int(drafts or 0),
+        "image_profile": image_profile,
     }).encode()
     try:
         from urllib.error import HTTPError, URLError
         from urllib.request import Request, urlopen
         req = Request(image_endpoint() + "/generate", data=payload, method="POST",
                       headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=1200) as response:
+        with urlopen(req, timeout=timeout_for("image")) as response:
             data = json.loads(response.read().decode())
         if data.get("error"):
             raise RuntimeError(data["error"])
+        if image_profile != "auto" and data.get("profile") != image_profile:
+            raise RuntimeError("Image endpoint did not confirm the profile. Restart make image.")
+        if samples is not None:
+            samples.append({key: data.get(key) for key in ("model", "profile", "backend", "metrics")})
         return Path(data["file"])
     except RuntimeError:
         raise
@@ -281,6 +287,8 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         raise RuntimeError(detail or f"Image endpoint failed with HTTP {exc.code}") from exc
     except URLError:
         # Endpoint is down. LoRA and img2img need the live service.
+        if image_profile != "auto":
+            raise RuntimeError("Image endpoint unavailable. Start make image for this profile.")
         if lora or image:
             raise
         env = {
@@ -289,7 +297,9 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
             "U1_IMAGE_BACKEND": os.environ.get("U1_IMAGE_BACKEND", "diffusers"),
         }
         log = dest.parent / "image.log"
-        _run([str(python), str(ROOT / "reference.py"), image_prompt(prompt), str(dest)], log, env)
+        from gpu_coord import occupy
+        with occupy("flux"):
+            _run([str(python), str(ROOT / "reference.py"), image_prompt(prompt), str(dest)], log, env)
         return dest
 
 
@@ -334,7 +344,7 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
     grid = triposr_grid(resolution)
     chosen = gen_settings.overrides("recon")
     with log.open("a", encoding="utf-8") as stream:
-        result = subprocess.run([
+        result = run_model("recon", [
             str(python), "run.py", str(photo), "--device", "cuda:0",
             "--pretrained-model-name-or-path", str(ROOT / "models/TripoSR"),
             "--mc-resolution", str(grid),
@@ -342,7 +352,7 @@ def reconstruct(filename, longest_mm, resolution, folder, gpu, backend="triposr"
             # Denser grids use a smaller chunk so VRAM stays in range.
             "--chunk-size", str(chosen.get("chunk_size") or ("2048" if grid >= 384 else "8192")),
             "--output-dir", str(recon_dir),
-        ], cwd=ROOT / "vendor/TripoSR", stdout=stream, stderr=subprocess.STDOUT, env=merged_env)
+        ], cwd=ROOT / "vendor/TripoSR", stdout=stream, env=merged_env)
     if result.returncode:
         raise RuntimeError(f"Stage failed. See {log}")
     import trimesh
@@ -377,7 +387,7 @@ def reconstruct_trellis(filename, longest_mm, folder, gpu, resolution=384):
     env["CUDA_VISIBLE_DEVICES"] = visible(gpu)
     with occupy("recon"):
         with log.open("a", encoding="utf-8") as stream:
-            result = subprocess.run(
+            result = run_stage("recon",
                 [str(python), str(ROOT / "trellis_recon.py"), str(photo), str(dest), "--mm", str(longest_mm), "--resolution", str(clamp_mesh_detail(resolution))],
                 cwd=ROOT,
                 stdout=stream,
@@ -468,14 +478,17 @@ def craft_parts(image_path, num_parts, folder, gpu, resolution=384):
         "--tag", "kit",
         "--rmbg",
     ]
+    cli = Path(args[1]).read_text(encoding="utf-8")
     for flag, value in partcrafter_args(resolution).items():
+        if flag.endswith("_octree_depth") and f"--{flag}" not in cli:
+            continue
         args += [f"--{flag}", str(value)]
     merged_env = os.environ.copy()
     merged_env.update(env)
     merged_env["PYTHONPATH"] = str(vendor) + ((":" + merged_env["PYTHONPATH"]) if merged_env.get("PYTHONPATH") else "")
     with occupy("parts"):
         with (folder / "parts.log").open("a", encoding="utf-8") as stream:
-            result = subprocess.run(args, cwd=vendor, stdout=stream, stderr=subprocess.STDOUT, env=merged_env)
+            result = run_model("parts", args, cwd=vendor, stdout=stream, env=merged_env)
         if result.returncode:
             raise RuntimeError(f"Stage failed. See {folder / 'parts.log'}")
         produced = out / "kit"
@@ -578,7 +591,7 @@ def stage_folder(report, stage):
     return folder
 
 
-def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.4, hold=False, project_name=""):
+def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_trigger="", job_id="", image="", strength=0.4, hold=False, project_name="", image_profile="auto"):
     """Generate one or more Flux drafts and write pipeline.json.
 
     Inputs: prompt; seed (incremented per draft); count (None uses
@@ -600,7 +613,9 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
         generation = 0
     gpus = assign()
     images = []
+    samples = []
     for index in range(max(1, int(count))):
+        check_cancel()
         image_name = f"{folder.name}-{index + 1}.png"
         image_path = folder / image_name if job_id else ROOT / "inputs" / image_name
         generate_image(
@@ -615,7 +630,7 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
             strength=strength,
             hold=hold,
             draft=index + 1,
-            drafts=max(1, int(count)),
+            drafts=max(1, int(count)), image_profile=image_profile, samples=samples,
         )
         images.append(str(image_path))
     report = {
@@ -633,6 +648,8 @@ def draft_reference(prompt, seed=42, count=None, lora="", lora_scale=1.0, lora_t
             "image": {
                 "file": images[0],
                 "files": images,
+                "image_profile": image_profile,
+                "samples": samples,
                 "gpu": gpus["image"],
                 "brief": prompt,
                 "lora": lora or "",
@@ -690,7 +707,7 @@ def reconstruct_pipeline(report, longest_mm=100, resolution=384, recon_backend="
     # secondary recon GPU.
     high_detail = triposr_grid(resolution) >= 384
     recon_gpu = gpus["image"] if high_detail else gpus["recon"]
-    if high_detail:
+    if visible(recon_gpu) == visible(gpus["image"]):
         from gpu_coord import occupy
         with occupy("recon"):
             recon = reconstruct(str(image_path), longest_mm, resolution, folder, recon_gpu, report["recon_backend"])

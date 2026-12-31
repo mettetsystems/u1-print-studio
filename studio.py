@@ -23,7 +23,7 @@
 import json
 import os
 import secrets
-import subprocess
+from stage_runtime import run_stage
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 from uuid import uuid4
@@ -45,7 +45,7 @@ if not 1 <= PORT <= 65535:
     raise ValueError('U1_PORT must be between 1 and 65535')
 BASE_URL = f'http://127.0.0.1:{PORT}'
 # desktop.sh cad sets this so make run stays CPU-only: GPU job POST is
-# refused, the generation form is hidden, and OpenAPI lists only upload.
+# refused, the generation form is hidden, and OpenAPI exposes the CPU assistant and uploads.
 CAD_ONLY = os.getenv("U1_CAD_ONLY") == "1"
 # Fresh bearer token each process. Printed at startup; the UI embeds it.
 TOKEN = secrets.token_urlsafe()
@@ -124,7 +124,7 @@ def run(key, spec):
                       'features, clear silhouette, plain white background, diffuse lighting, '
                       'no shadows, props, labels, lettering or borders.')
             filename = key + '.png'
-            subprocess.run([python, ROOT/'reference.py', prompt, ROOT/'inputs'/filename], check=True)
+            run_stage("image", [python, ROOT/'reference.py', prompt, ROOT/'inputs'/filename]).check_returncode()
             data.update(reference=f'/jobs/{key}/png', filename=filename, prompt=prompt)
         if spec.mode != 'reference':
             report = generate(filename, spec.longest_mm, spec.resolution)
@@ -188,6 +188,7 @@ async def home(request):
     """
     html = (ROOT/'index.html').read_text().replace('TOKEN_VALUE', TOKEN)
     if CAD_ONLY:
+        html = html.replace('<form id="assistant" hidden', '<form id="assistant"')
         html = html.replace('<form id="form">','<form id="form" hidden>').replace(
             '<section>', '<section style="grid-template-columns:1fr">').replace(
             'Design a printable object','Review CAD parts').replace('Ready to create','Open a CAD export')
@@ -293,11 +294,38 @@ def operation(name, status='200', body=None, args=()):
     return op
 
 
+async def assistant(request):
+    """CPU endpoint and tool broker. The browser never handles provider credentials."""
+    if not CAD_ONLY:
+        return JSONResponse({"error": "Use make run for the CPU assistant"}, 404)
+    if not secrets.compare_digest(request.headers.get('authorization', '').encode(), ('Bearer ' + TOKEN).encode()):
+        return JSONResponse({"error": "Invalid local token"}, 401)
+    import cpu_agent
+    try:
+        if request.url.path == "/ai/status":
+            return JSONResponse(await cpu_agent.describe(request.query_params.get("refresh") == "1"))
+        body = await request.json()
+        if not isinstance(body, dict) or not isinstance(body.get("session", ""), str):
+            raise ValueError("Expected an assistant request")
+        return JSONResponse(await cpu_agent.turn(body))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)[:500]}, 422)
+
+
+async def artifact(request):
+    if CAD_ONLY:
+        import cpu_agent
+        path = cpu_agent.download(**request.path_params)
+        if path:
+            return FileResponse(path, filename=path.name)
+    return JSONResponse({"error": "Unknown output"}, 404)
+
+
 async def schema(request):
     """Serve the OpenAPI 3.1 document for this process.
 
     Inputs: Starlette request (unused).
-    Outputs: JSONResponse. CAD_ONLY keeps only POST /upload.
+    Outputs: JSONResponse. CAD_ONLY exposes uploads and AI routes.
     Side effects: none. servers[0].url is BASE_URL for the current PORT.
     """
     upload = {'type':'object','required':['image'],'properties':{'image':{'type':'string','format':'binary'}}}
@@ -310,7 +338,13 @@ async def schema(request):
         '/jobs/{id}':{'get':operation('getJob',args=['id'])},
         '/jobs/{id}/{kind}':{'get':operation('downloadResult',args=['id','kind'])}}}
     if CAD_ONLY:
-        schema_doc['paths'] = {'/upload':schema_doc['paths']['/upload']}
+        schema_doc['paths'].pop('/jobs')
+        schema_doc['paths'].pop('/jobs/{id}')
+        schema_doc['paths'].pop('/jobs/{id}/{kind}')
+        for name in ("status", "turn"):
+            schema_doc["paths"]["/ai/" + name] = {"post": operation("assistant_" + name,
+                body={"application/json": {"schema": {"type": "object"}}})}
+        schema_doc["paths"]["/ai/files/{session}/{handle}"] = {"get": operation("assistant_file", args=["session", "handle"])}
     return JSONResponse(schema_doc)
 
 
@@ -321,6 +355,10 @@ async def schema(request):
 # than 127.0.0.1 and localhost so a DNS-rebinding page cannot talk to the
 # token-bearing UI. uvicorn binds 127.0.0.1 explicitly in __main__.
 app = Starlette(routes=[Route('/',home), Route('/roxy/{name}',kit_file), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),
+    Route('/health.js', lambda _: FileResponse(ROOT / 'pod/health.js', media_type='text/javascript')),
+    Route('/health.css', lambda _: FileResponse(ROOT / 'pod/health.css', media_type='text/css')),
+    Route('/ai/status',assistant,methods=['POST']), Route('/ai/turn',assistant,methods=['POST']),
+    Route('/ai/files/{session}/{handle}',artifact),
     Route('/upload',submit,methods=['POST']), Route('/jobs',submit,methods=['POST']),
     Route('/jobs/{id}',lookup), Route('/jobs/{id}/{kind}',lookup)])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'])

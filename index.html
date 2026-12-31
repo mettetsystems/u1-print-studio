@@ -4,6 +4,7 @@
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <!-- Document title shown in the browser tab. The header mark below repeats the product name in the page chrome. -->
 <title>U1 Studio</title>
+<link rel="stylesheet" href="/health.css">
 <style>
 /* Reset, page chrome, two-column layout, form controls. */
 /* border-box keeps padding inside the declared width of cards and inputs. */
@@ -100,6 +101,24 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <main><small>LOCAL WORKSPACE &nbsp; / &nbsp; SNAPMAKER U1</small>
 <!-- Main heading. studio.py rewrites this string in CAD-only mode. -->
 <h1>Design a printable object</h1>
+<form id="assistant" hidden style="margin-bottom:20px">
+<h2>CAD assistant</h2>
+<div class="studioHealth" id="health"></div>
+<p id="aiEndpoint" role="status">Checking AI configuration and local tools…</p>
+<details><summary>Local MCP tools</summary><pre id="aiTools"></pre></details>
+<div id="aiChat" aria-live="polite"></div>
+<label>Design request<textarea id="aiPrompt" maxlength="4000" rows="3" placeholder="Make a spacer 24 mm across, 4 mm high, with a 6 mm bore."></textarea></label>
+<small>The configured provider receives your text, tool definitions and tool results. Photos stay local. API fees may apply.</small>
+<div class="pair"><button id="aiSend" disabled>Send request</button><button type="button" id="aiReset" class="secondary">New design</button></div>
+<div id="aiReview" hidden>
+<h3 id="aiTool"></h3>
+<p>Review this action before running it. Scripts run with your local account permissions and can access files and the network. Tool results will go to the provider.</p>
+<pre id="aiArgs"></pre>
+<div class="pair"><button type="button" id="aiAllow">Run once</button><button type="button" id="aiDeny" class="secondary">Decline and close</button></div>
+</div>
+<p role="status" id="aiStatus"></p>
+<div id="aiDownloads"></div>
+</form>
 <!-- Reference photos: uploaded to /upload, labeled, copied into Codex text. -->
 <!-- This block stays visible in CAD-only mode. Uploads still require the bearer token. -->
 <form id="references">
@@ -222,6 +241,7 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 </form></main>
 <!-- viewer.js must load first: sheet.js calls readSTL and window.stlViewer. -->
 <script src="/viewer.js"></script>
+<script src="/health.js"></script>
 <script src="/sheet.js"></script>
 <script>
 // Page script: kit views, reference uploads, job polling, layout compare.
@@ -345,7 +365,7 @@ for(const b of document.querySelectorAll('#form nav button')) b.onclick=()=>{
  el('photo').hidden=el('prompt').required=mode!=='image'
  el('settings').hidden=mode==='reference'
 }
-async function api(url,body){
+async function api(url,body,signal){
  // GET when body is omitted; POST otherwise. JSON body sets Content-Type.
  // Throws Error(j.error) on non-OK so the form catch can show it.
  // GET /jobs/{id} is unauthenticated on the server. POST /upload and
@@ -353,10 +373,119 @@ async function api(url,body){
  // so the browser can supply the multipart boundary.
  const headers={Authorization:'Bearer TOKEN_VALUE'}
  if(typeof body==='string')headers['Content-Type']='application/json'
- const r=await fetch(url,body?{method:'POST',headers,body}:{})
+ const r=await fetch(url,body?{method:'POST',headers,body,signal}:{})
  const j=await r.json()
  if(!r.ok)throw Error(j.error)
  return j
+}
+if (!el('assistant').hidden) {
+ const health = StudioHealth.create(el('health'), ()=>poll(true))
+ let timer, checking=false, failures=0
+ let session = '', review = '', ready = false, busy = false
+ function controls(){
+   el('aiSend').disabled = !ready || busy || !!review
+   el('aiPrompt').disabled = busy || !!review
+   el('aiReset').disabled = busy
+   el('aiReview').hidden = !review
+   el('aiAllow').disabled = el('aiDeny').disabled = busy
+ }
+ function line(who,text){
+   const p=document.createElement('p')
+   p.style.whiteSpace='pre-wrap'
+   p.style.overflowWrap='anywhere'
+   const b=document.createElement('b')
+   b.textContent=who+'  '
+   p.append(b,text)
+   el('aiChat').append(p)
+ }
+ function reset(){
+   session=review=''
+   health.clear('Last request')
+   el('aiChat').replaceChildren()
+   el('aiDownloads').replaceChildren()
+   el('aiPrompt').value=el('aiStatus').textContent=''
+   controls()
+ }
+ async function send(allow){
+   if(!ready || busy)return
+   const prompt=el('aiPrompt').value.trim()
+   if(!review && !prompt)return
+   const payload=review?{session,review,allow}:{session,prompt}
+   if(!review)line('You',prompt)
+   busy=true
+   controls()
+   health.update('Last request','Busy','Waiting for the AI endpoint and tools')
+   el('aiStatus').textContent='Waiting for the assistant and local tools…'
+   try{
+     const data=await api('/ai/turn', JSON.stringify(payload))
+     health.update('Last request',data.errors?.length?'Error':data.review?'Review':'Ready',
+       data.errors?.join(' · ') || (data.review?'Waiting for your decision':'Request finished'))
+     session=data.session
+     review=data.review || ''
+     el('aiPrompt').value=''
+     for(const tool of data.used || [])line('MCP',tool)
+     if(data.reply)line('Assistant',data.reply)
+     if(review){
+       el('aiTool').textContent='Review '+data.tool
+       el('aiArgs').textContent=JSON.stringify(data.arguments,null,2)
+       if(data.arguments.script)el('aiArgs').textContent+='\n\n'+data.arguments.script
+       if(data.source)el('aiArgs').textContent+='\n\n'+data.source
+     }
+     el('aiStatus').textContent=''
+     el('aiDownloads').replaceChildren()
+     for(const file of data.files){
+       const row=document.createElement('p'), a=document.createElement('a')
+       a.href=file.url
+       a.download=file.name
+       a.textContent='Download '+file.name
+       row.append(a)
+       if(file.name.toLowerCase().endsWith('.stl')){
+         const preview=document.createElement('button')
+         preview.type='button'
+         preview.textContent='Preview '+file.name
+         preview.onclick=()=>{
+           window.stlViewer.load(file.url,file.name)
+           el('state').textContent=file.name
+           el('state').scrollIntoView()
+         }
+         row.append(preview)
+       }
+       el('aiDownloads').append(row)
+     }
+   }catch(err){
+     health.update('Last request','Error',err.message)
+     el('aiStatus').textContent=err.message
+     session=review=''
+   }finally{busy=false;controls()}
+ }
+ el('assistant').onsubmit=e=>{e.preventDefault();send()}
+ el('aiReset').onclick=reset
+ el('aiAllow').onclick=()=>send(true)
+ el('aiDeny').onclick=()=>send(false)
+ async function poll(force=false){
+   clearTimeout(timer)
+   if(checking || document.hidden)return
+   checking=true
+   if(force)health.update('Status poll','Checking','Refreshing MCP inventory')
+   try{
+     const info=await api('/ai/status'+(force?'?refresh=1':''),'{}',AbortSignal.timeout(55000))
+     failures=0
+     health.snapshot(info,true,30000)
+     el('aiEndpoint').textContent=info.error?'Local tools and viewer available without an AI key.':info.model+' · '+info.endpoint
+     el('aiTools').textContent=info.servers.map(s=>s.name+' · '+(s.error || s.tools.join(', '))).join('\n')
+     ready=!info.error && info.servers.some(s=>s.ok)
+   }catch(err){
+     failures++
+     health.update('Status poll','Error',err.message+'. Showing the last known state.',Math.min(30000,2000*2**failures))
+     if(!ready)el('aiEndpoint').textContent='Unable to check the local studio. Is make run running?'
+   }finally{
+     checking=false
+     controls()
+     if(!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,2000*2**failures):30000)
+   }
+ }
+ document.addEventListener('visibilitychange',()=>poll())
+ poll()
 }
 el('form').onsubmit=async e=>{
  // Queue a job, poll every 2 s, show PNG/STL links and the mesh report.

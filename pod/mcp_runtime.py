@@ -96,6 +96,10 @@ def safe_path(value, *, write=False, suffixes=None):
         path.relative_to(ROOT)
     except ValueError as exc:
         raise ValueError("Path must stay inside the project root") from exc
+    if os.getenv("U1_CAD_ONLY") == "1":
+        allowed = [ROOT / "outputs"] if write else [ROOT / "inputs", ROOT / "outputs"]
+        if not any(path.is_relative_to(base) for base in allowed):
+            raise ValueError("CPU assistant reads inputs/ and outputs/ and writes only outputs/")
     if suffixes and path.suffix.lower() not in suffixes:
         raise ValueError("Unexpected file type")
     if write:

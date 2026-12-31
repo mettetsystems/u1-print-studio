@@ -43,15 +43,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # after install. The model sidecar in entrypoint.sh execs this binary.
 WORKDIR /tmp/llama.cpp
 RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git . \
-    && cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release \
+    && cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --config Release -j"$(nproc)" --target llama-server \
     && install -m 0755 build/bin/llama-server /usr/local/bin/llama-server \
-    && rm -rf /tmp/llama.cpp
+    && rm -rf /tmp/llama.cpp \
+    && llama-server --version
 
 WORKDIR /app
 # Entire build context (repo root) is copied. .dockerignore, if present, still
 # applies. GPU venvs and weights are expected to be absent or unused here.
-COPY . /app
 
 # CAD/MCP/LangGraph packages match setup-cad.sh plus graph checkpointing.
 # cad_tools.py --test and each MCP --test must pass at build time.
@@ -72,6 +72,12 @@ RUN python -m pip install --upgrade pip \
         python-multipart \
         'langgraph>=0.2' \
         langgraph-checkpoint-sqlite \
+    && python -m pip check
+
+# Keep large, stable dependency layers cached when studio sources change.
+COPY . /app
+RUN python vendor_assets.py image \
+    && blender --background --factory-startup --python-expr "import bpy; print(bpy.app.version)" \
     && python cad_tools.py --test \
     && python pod/mcp_workspace.py --test \
     && python pod/mcp_blender.py --test \
@@ -80,6 +86,7 @@ RUN python -m pip install --upgrade pip \
     && python pod/mcp_photo.py --test \
     && cp -n /usr/local/lib/python3.11/lib-dynload/*.so /usr/lib/python3.11/lib-dynload/ \
     && mkdir -p /app/inputs /app/outputs /app/data /models
+RUN python check_freecad_mcp.py
 
 # 47832 studio UI, 8080 optional in-pod llama-server. hostNetwork in the
 # generated Pod YAML publishes these on the host loopback.

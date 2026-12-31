@@ -10,51 +10,22 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from orca_runtime import FLATPAK_ID, orca_bin
 from mcp_runtime import ROOT, outputs, rel, safe_path
 
 server = FastMCP("orca")
-
-
-def orca_bin():
-    """Find a staged Orca executable.
-
-    Inputs: ORCA_BIN if set; else PATH names orca-slicer and Snapmaker_Orca;
-    else ROOT/vendor/orca/orca-slicer; else /opt/orca/orca-slicer.
-    Output: path string of the first existing executable file, or None.
-    Side effects: filesystem stats only.
-    """
-    # ORCA_BIN, when set, is tried first. install.sh may set it to /opt/orca/orca-slicer
-    # inside the studio container after mounting a host binary.
-    env = os.environ.get("ORCA_BIN", "").strip()
-    candidates = [env] if env else []
-    # Then PATH names orca-slicer and Snapmaker_Orca, the vendored binary, and
-    # the pod mount point /opt/orca/orca-slicer.
-    candidates += [
-        shutil.which("orca-slicer") or "",
-        shutil.which("Snapmaker_Orca") or "",
-        str(ROOT / "vendor/orca/orca-slicer"),
-        "/opt/orca/orca-slicer",
-    ]
-    for item in candidates:
-        path = Path(item) if item else None
-        if path and path.is_file() and os.access(path, os.X_OK):
-            return str(path)
-    # None means files-only slicing; callers must not download a slicer.
-    return None
 
 
 # Reports whether a binary was found. Does not run the slicer.
 @server.tool()
 def orca_status() -> dict:
     """Report whether a local Orca binary is staged in this pod."""
-    path = orca_bin()
+    path = orca_bin(ROOT)
     return {
         "available": bool(path),
         "binary": path,
@@ -65,11 +36,12 @@ def orca_status() -> dict:
 # Slice STL or 3MF with --slice 0 and --outputdir. Writes outputs()/orca-slice.log.
 # Does not send the result to a printer.
 @server.tool()
-def slice_model(model_path: str, output_dir: str = "outputs/orca") -> dict:
-    """Slice a local 3MF or STL with the staged Orca binary. Does not start a print."""
+def slice_model(model_path: str, output_dir: str = "outputs/orca", settings: list[str] | None = None,
+                filaments: list[str] | None = None) -> dict:
+    """Slice local 3MF or STL to files only. Supply exported machine/process JSON in settings and material JSON in filaments for a bare STL. Never starts a print."""
     # slice_model: model_path must be STL or 3MF. output_dir defaults to outputs/orca.
     # This tool never starts a print and never downloads a slicer.
-    binary = orca_bin()
+    binary = orca_bin(ROOT)
     # Missing binary raises RuntimeError with a files-only message.
     if not binary:
         raise RuntimeError("No local Orca binary is staged. Continue files-only.")
@@ -79,16 +51,34 @@ def slice_model(model_path: str, output_dir: str = "outputs/orca") -> dict:
     dest.mkdir(parents=True, exist_ok=True)
     # --slice 0 asks Orca to slice without opening a GUI. --outputdir is dest.
     # capture_output keeps slicer logs off the MCP stdio stream.
+    before = {p: p.stat().st_mtime_ns for p in dest.rglob("*") if p.is_file()}
+    flags = []
+    profile_dirs = set()
+    for flag, values in (("--load-settings", settings), ("--load-filaments", filaments)):
+        if values:
+            paths = [safe_path(value, suffixes={".json"}) for value in values]
+            if any(";" in str(path) for path in paths):
+                raise ValueError("Profile names cannot contain semicolons")
+            profile_dirs.update(path.parent for path in paths)
+            flags.extend([flag, ";".join(map(str, paths))])
+    command = [binary]
+    if binary == FLATPAK_ID:
+        command = ["flatpak", "run", "--unshare=network", "--nofilesystem=host", "--nofilesystem=home",
+                   *(f"--filesystem={folder}:ro" for folder in sorted(profile_dirs | {source.parent})),
+                   f"--filesystem={dest}", FLATPAK_ID]
     result = subprocess.run(
-        [binary, "--slice", "0", "--outputdir", str(dest), str(source)],
-        capture_output=True, text=True,
+        [*command, "--slice", "0", *flags, "--outputdir", str(dest), str(source)], cwd=dest,
+        timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True,
     )
     log = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     (outputs() / "orca-slice.log").write_text(log, encoding="utf-8")
     # Non-zero exit raises RuntimeError with the last 2000 log characters.
     if result.returncode:
         raise RuntimeError(log[-2000:] or "Orca slice failed")
-    files = sorted(rel(p) for p in dest.rglob("*") if p.is_file())
+    files = sorted(rel(p) for p in dest.rglob("*")
+                   if p.is_file() and p.stat().st_size and p.stat().st_mtime_ns != before.get(p))
+    if not any(name.lower().endswith((".gcode", ".gcode.3mf", ".gcode.gz", ".bgcode")) for name in files):
+        raise RuntimeError("Orca produced no new G-code. " + log[-1000:])
     return {"binary": binary, "output": rel(dest), "files": files, "log": log[-2000:]}
 
 
@@ -102,7 +92,7 @@ def rank_supports(stl: str) -> dict:
     source = safe_path(stl, suffixes={".stl"})
     result = subprocess.run(
         [sys.executable, str(ROOT / "supports.py"), str(source)],
-        capture_output=True, text=True, cwd=ROOT,
+        timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True, cwd=ROOT,
     )
     if result.returncode:
         raise RuntimeError(result.stderr[-2000:] or "Support ranking failed")

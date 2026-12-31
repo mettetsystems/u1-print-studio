@@ -1,4 +1,4 @@
-"""Headless FreeCAD MCP for the disconnected pod."""
+"""Headless FreeCAD MCP for the CPU studio and disconnected pod."""
 # Role: stdio MCP server "freecad" that runs FreeCAD's console interpreter.
 # Invoked by pod/agent.py from pod/mcp.json. Containerfile installs Debian
 # freecad and runs `python pod/mcp_freecad.py --test` at image build.
@@ -10,30 +10,48 @@
 # running FreeCAD GUI add-on.
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 from mcp.server.fastmcp import FastMCP
 
-from mcp_runtime import outputs, rel, safe_path
+from mcp_runtime import ROOT, outputs, rel, safe_path
 
 server = FastMCP("freecad")
 
 
-def freecad_bin():
-    """Return the first FreeCAD console binary found on PATH.
+LOCAL = ROOT / "vendor/freecad/usr"
 
-    Inputs: none. Tries freecadcmd, FreeCADCmd, then freecad.
-    Output: path string.
-    Side effects: none. Raises RuntimeError if none are installed.
-    """
-    for name in ("freecadcmd", "FreeCADCmd", "freecad"):
+
+def freecad_bin():
+    """Prefer the project console. Native installs also work in the pod."""
+    for name in ("freecadcmd", "FreeCADCmd"):
+        binary = LOCAL / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return str(binary)
+    for name in ("freecadcmd", "FreeCADCmd", "freecad", "FreeCAD"):
         path = shutil.which(name)
         if path:
             return path
-    raise RuntimeError("FreeCAD is not installed in this pod")
+    raise RuntimeError("FreeCAD is unavailable. Run make setup-freecad.")
+
+
+def console(script):
+    binary = freecad_bin()
+    env = os.environ.copy()
+    command = [binary]
+    if Path(binary).parent == LOCAL / "bin":
+        env.update(PYTHONHOME=str(LOCAL), LD_LIBRARY_PATH=str(LOCAL / "lib"),
+                   PYTHONNOUSERSITE="1", QT_QPA_PLATFORM="offscreen")
+    elif Path(binary).name.lower() == "freecad":
+        command.append("-c")
+    return subprocess.run([*command, str(script)], env=env, stdin=subprocess.DEVNULL,
+                          timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True,
+                          text=True, errors="replace")
 
 
 def run_freecad(script_text):
@@ -49,12 +67,20 @@ def run_freecad(script_text):
     script = folder / "script.py"
     # UTF-8 source from the calling tool or from run_script.
     script.write_text(script_text, encoding="utf-8")
-    result = subprocess.run([freecad_bin(), str(script)], capture_output=True, text=True)
+    # Some FreeCAD builds log Python exceptions but exit successfully.
+    # Confirm the script completed, independently of the process exit code.
+    runner = folder / "execute.py"
+    marker = folder / "completed"
+    runner.write_text(
+        f"import runpy, pathlib\nrunpy.run_path({str(script)!r}, run_name='__main__')\n"
+        f"pathlib.Path({str(marker)!r}).touch()\n", encoding="utf-8")
+    result = console(runner)
     log = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     (folder / "run.log").write_text(log, encoding="utf-8")
     # Non-zero exit raises RuntimeError with the last 2000 log characters.
-    if result.returncode:
+    if result.returncode or not marker.exists():
         raise RuntimeError(log[-2000:] or "FreeCAD failed")
+    marker.unlink()
     return folder, log
 
 
@@ -108,7 +134,7 @@ doc.saveAs({str(dest)!r})
     return {"stl": rel(source), "fcstd": rel(dest), "log_folder": rel(folder)}
 
 
-# Export every document object that has a Shape to STEP via Import.export.
+# Export final solids only. Intermediate features would fill holes or duplicate stock.
 @server.tool()
 def export_step(fcstd_path: str, step_path: str = "outputs/freecad/export.step") -> dict:
     """Export solids from an FCStd document to STEP."""
@@ -117,15 +143,21 @@ def export_step(fcstd_path: str, step_path: str = "outputs/freecad/export.step")
     source = safe_path(fcstd_path, suffixes={".fcstd"})
     # Both STEP suffixes are accepted on the write path.
     dest = safe_path(step_path, write=True, suffixes={".step", ".stp"})
-    # Second embedded script is export_step. It opens the document and exports
-    # every object that has a Shape. An empty shape list exits the FreeCAD script.
+    # A parametric Cut owns its operands. Only export the resulting shape.
     script = f"""
-import FreeCAD, Import
+import FreeCAD, Part
 doc = FreeCAD.openDocument({str(source)!r})
-shapes = [obj for obj in doc.Objects if hasattr(obj, 'Shape')]
+doc.recompute()
+def solids(objects):
+    for obj in objects:
+        if hasattr(obj, 'Shape') and obj.Shape.Solids:
+            yield obj
+        elif hasattr(obj, 'Group'):
+            yield from solids(obj.Group)
+shapes = list(solids(doc.RootObjects))
 if not shapes:
-    raise SystemExit('No shapes')
-Import.export(shapes, {str(dest)!r})
+    raise ValueError('No solids found. A mesh alone cannot be exported as STEP.')
+Part.export(shapes, {str(dest)!r})
 """
     folder, log = run_freecad(script)
     if not dest.is_file():

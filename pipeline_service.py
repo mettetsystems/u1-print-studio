@@ -2,8 +2,8 @@
 
 Role
 ----
-HTTP front end for the staged GPU pipeline. Jobs live in memory and in
-data/u1-pipeline-jobs.json. A single worker thread runs draft,
+HTTP front end for the staged GPU pipeline. Jobs live in
+data/u1-pipeline-jobs.sqlite3. A single worker thread runs draft,
 reconstruct, parts, or a one-shot full job so two Flux/3D stages never
 overlap inside this process.
 
@@ -26,6 +26,10 @@ Any in-flight state becomes failed on process restart.
 """
 import json
 import os
+import logging
+import sqlite3
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,40 +38,11 @@ from uuid import uuid4
 
 import gen_settings
 from mini_pipeline import craft_pipeline, draft_reference, reconstruct_pipeline, run_pipeline, status
-from pathlib import Path as _Path
-
-# Persisted job table. Corrupt JSON is treated as an empty store.
-JOBS_PATH = _Path(__file__).resolve().parent / "data" / "u1-pipeline-jobs.json"
+from stage_runtime import cancel_event, check_cancel
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("U1_PIPELINE_PORT", "47833"))
 ROOT = Path(__file__).resolve().parent
-# One worker: Flux, recon and PartCrafter already serialize on the GPU.
-pool = ThreadPoolExecutor(max_workers=1)
-def load_jobs():
-    """Read the persisted job table.
-
-    Inputs: none.
-    Outputs: dict of job id -> job record. {} if missing or invalid JSON.
-    Side effects: reads JOBS_PATH.
-    """
-    if JOBS_PATH.is_file():
-        try:
-            return json.loads(JOBS_PATH.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return {}
-    return {}
-
-
-def save_jobs():
-    """Write the in-memory jobs dict to JOBS_PATH.
-
-    Inputs: none; uses the module-level jobs dict.
-    Outputs: none.
-    Side effects: mkdir data/; overwrites the JSON file.
-    """
-    JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    JOBS_PATH.write_text(json.dumps(jobs, indent=2) + "\n", encoding="utf-8")
 
 
 def repair_interrupted_jobs(store):
@@ -89,148 +64,160 @@ def repair_interrupted_jobs(store):
     return changed
 
 
-jobs = load_jobs()
-if repair_interrupted_jobs(jobs):
-    save_jobs()
+class JobStore:
+    """One transaction per job change. Only the bound service owns recovery."""
+
+    def __init__(self, path):
+        self.lock = threading.RLock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        with self.db:
+            if not self.db.execute("PRAGMA user_version").fetchone()[0]:
+                legacy = path.with_suffix(".json")
+                if legacy.exists():
+                    # Fail loudly and leave the original intact on malformed input.
+                    for key, job in json.loads(legacy.read_text(encoding="utf-8")).items():
+                        self._write(key, job)
+                self.db.execute("PRAGMA user_version=1")
+            for key, body in self.db.execute("SELECT id,body FROM jobs").fetchall():
+                job = json.loads(body)
+                if repair_interrupted_jobs({key: job}):
+                    self._write(key, job)
+
+    def _write(self, key, job):
+        self.db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?)", (key, json.dumps(job)))
+
+    def get(self, key):
+        with self.lock:
+            row = self.db.execute("SELECT body FROM jobs WHERE id=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save(self, job):
+        with self.lock, self.db:
+            self._write(job["id"], job)
 
 
-# ---------------------------------------------------------------------------
-# Worker functions (run on the single-thread pool)
-# ---------------------------------------------------------------------------
+STAGES = {"draft": "drafting", "approve": "reconstructing", "parts": "crafting", "full": "running"}
+NEXT = {"draft": "awaiting_approval", "approve": "awaiting_mesh", "parts": "done", "full": "done"}
 
-def run_draft(key, spec):
-    """Generate Flux drafts and park the job at awaiting_approval.
 
-    Inputs: key (job id); spec dict from POST /jobs or /redraft.
-    Outputs: none. Updates jobs[key].
-    Side effects: Flux via draft_reference; save_jobs. hold defaults True
-    so Flux can stay loaded between drafts in a batch.
-    """
-    jobs[key]["state"] = "drafting"
-    try:
+def perform(job):
+    spec = job["request"]
+    action = job["action"]
+    if action == "draft":
         brief = spec.get("brief") or spec.get("prompt") or ""
-        # Redrafts arrive with their seed already advanced by the handler.
-        if spec.get("seeded") or spec.get("seed"):
-            seed = int(spec["seed"])
-        else:
-            seed = gen_settings.pick_seed("image", "seed")
+        seed = int(spec["seed"]) if spec.get("seeded") or spec.get("seed") else gen_settings.pick_seed("image", "seed")
         report = draft_reference(
-            brief,
-            seed=seed,
+            brief, seed=seed, image_profile=spec.get("image_profile", "auto"),
             count=spec.get("count") or spec.get("draft_count"),
-            lora=spec.get("lora") or "",
-            lora_scale=spec.get("lora_scale", 1.0),
-            lora_trigger=spec.get("lora_trigger") or "",
-            job_id=spec.get("job_id") or "",
+            lora=spec.get("lora") or "", lora_scale=spec.get("lora_scale", 1.0),
+            lora_trigger=spec.get("lora_trigger") or "", job_id=spec.get("job_id") or "",
             image=spec.get("image") or spec.get("source_image") or "",
             strength=spec.get("strength", gen_settings.get("image", "denoise")),
-            hold=bool(spec.get("hold", True)),
-            project_name=spec.get("project_name") or "",
-        )
-        jobs[key].update(state="awaiting_approval", report=report, brief=brief, seed=seed, error="")
-        save_jobs()
-    except Exception as exc:
-        jobs[key].update(state="failed", error=str(exc)[:600])
-        save_jobs()
-
-
-def _report_with_image(key, spec):
-    """Copy the job report and optionally override the approved image path.
-
-    Inputs: key; spec that may contain job_id, project_name, image.
-    Outputs: report dict (shallow copy of the stored report).
-    Side effects: none on disk. Relative image paths are resolved under ROOT.
-    """
-    report = dict(jobs[key].get("report") or {})
+            hold=bool(spec.get("hold", True)), project_name=spec.get("project_name") or "")
+        return dict(report=report, brief=brief, seed=seed)
+    options = dict(longest_mm=float(spec.get("longest_mm", 100)), resolution=int(spec.get("resolution", 384)))
+    if action == "full":
+        return dict(report=run_pipeline(spec.get("prompt", ""), **options, num_parts=int(spec.get("num_parts", 9)),
+                                        filename=spec["filename"], job_id=spec.get("job_id") or "",
+                                        project_name=spec.get("project_name") or ""))
+    report = job["report"]
     for field in ("job_id", "project_name"):
         if spec.get(field):
             report[field] = spec[field]
-    image = spec.get("image")
-    if image:
-        path = Path(image)
-        if not path.is_absolute():
-            path = ROOT / image
-        report.setdefault("stages", {}).setdefault("image", {})["file"] = str(path)
-    return report
+    if action == "approve":
+        if spec.get("image"):
+            report["stages"]["image"]["file"] = str(ROOT / spec["image"])
+        return dict(report=reconstruct_pipeline(report, **options, recon_backend="triposr"))
+    return dict(report=craft_pipeline(report, **options, num_parts=int(spec.get("num_parts", 9))))
 
 
-def run_reconstruct(key, spec):
-    """Reconstruct the approved draft and park at awaiting_mesh.
+class Scheduler:
+    def __init__(self, store, pool):
+        self.store = store
+        self.pool = pool
+        self.active = {}
 
-    Inputs: key; spec with longest_mm, resolution, recon_backend.
-    Outputs: none.
-    Side effects: reconstruct_pipeline; save_jobs. Default longest_mm is
-    100, resolution 384, backend triposr.
-    Units: longest_mm millimetres.
-    """
-    jobs[key]["state"] = "reconstructing"
-    save_jobs()
-    try:
-        report = reconstruct_pipeline(
-            _report_with_image(key, spec),
-            longest_mm=float(spec.get("longest_mm", 100)),
-            resolution=int(spec.get("resolution", 384)),
-            recon_backend="triposr",
-        )
-        jobs[key].update(state="awaiting_mesh", report=report, error="")
-        save_jobs()
-    except Exception as exc:
-        jobs[key].update(state="failed", error=str(exc)[:600])
-        save_jobs()
+    def submit(self, key, action, spec):
+        with self.store.lock:
+            if action == "new":
+                key = uuid4().hex
+                if not (spec.get("prompt") or spec.get("brief") or spec.get("filename")):
+                    return {"error": "Send a prompt or an inputs/ filename"}, 422
+                job = dict(id=key, spec=spec, retries=0)
+                action = "full" if spec.get("filename") else "draft"
+            else:
+                job = self.store.get(key)
+                if not job:
+                    return {"error": "Unknown job"}, 404
+                if action == "cancel" and key in self.active:
+                    self.active[key].set()
+                    return {"id": key, "state": "cancelling"}, 202
+                if key in self.active:
+                    return {"error": "Job already running"}, 409
+                stages = (job.get("report") or {}).get("stages", {})
+                if action == "retry" and job["state"] in ("failed", "cancelled") and job.get("action"):
+                    action, spec = job["action"], job["request"]
+                    job["retries"] = job.get("retries", 0) + 1
+                elif action == "redraft":
+                    brief = spec.get("brief") or spec.get("prompt") or job.get("brief") or job["spec"].get("prompt", "")
+                    seed = gen_settings.pick_seed("image", "seed", job.get("seed", 42), advance=True)
+                    if not spec.get("image"):
+                        spec.update(image="", source_image="")
+                    spec = dict(job["spec"], **spec)
+                    spec.update(brief=brief, prompt=brief, seed=seed, seeded=True)
+                    job.update(spec=spec, brief=brief, seed=seed)
+                    action = "draft"
+                elif action in ("approve", "parts") and stages.get("image" if action == "approve" else "recon", {}).get("file"):
+                    spec = {**job["spec"], **spec}
+                else:
+                    return {"error": "Action unavailable for this job"}, 409
+            event = threading.Event()
+            job.update(action=action, request=spec, state="queued", error="", queued_at=time.time())
+            self.store.save(job)
+            self.active[key] = event
+            try:
+                self.pool.submit(self.run, key, event)
+            except Exception as exc:
+                self.active.pop(key)
+                job.update(state="failed", error=str(exc))
+                self.store.save(job)
+                raise
+            return {"id": key, "state": "queued"}, 202
 
+    def run(self, key, event):
+        token = cancel_event.set(event)
+        started = time.monotonic()
+        try:
+            job = self.store.get(key)
+            action = job["action"]
+            job.update(state=STAGES[action], started_at=time.time())
+            self.store.save(job)
+            try:
+                check_cancel()
+                result = perform(job)
+                state, error = NEXT[action], ""
+            except Exception as exc:
+                result, state, error = {}, "failed", str(exc)[:600]
+            with self.store.lock:
+                if event.is_set():
+                    result, state, error = {}, "cancelled", "Cancelled by user"
+                final = self.store.get(key)
+                elapsed = round(time.monotonic() - started, 3)
+                final.setdefault("seconds", {})[action] = elapsed
+                final.update(result, state=state, error=error, finished_at=time.time())
+                self.store.save(final)
+                self.active.pop(key)
+                logging.info(json.dumps(dict(job=key, stage=action, state=state, seconds=elapsed)))
+        except Exception:
+            logging.exception("Pipeline persistence failure for %s", key)
+            with self.store.lock:
+                self.active.pop(key, None)
+        finally:
+            cancel_event.reset(token)
 
-def run_parts(key, spec):
-    """Run PartCrafter after mesh review and mark the job done.
-
-    Inputs: key; spec with longest_mm, num_parts (default 9), resolution.
-    Outputs: none.
-    Side effects: craft_pipeline; save_jobs. The image field is stripped
-    so a leftover img2img path cannot replace the approved draft.
-    """
-    jobs[key]["state"] = "crafting"
-    save_jobs()
-    try:
-        report = craft_pipeline(
-            _report_with_image(key, {k: v for k, v in spec.items() if k != "image"}),
-            longest_mm=float(spec.get("longest_mm", 100)),
-            num_parts=int(spec.get("num_parts", 9)),
-            resolution=int(spec.get("resolution", 384)),
-        )
-        jobs[key].update(state="done", report=report, error="")
-        save_jobs()
-    except Exception as exc:
-        jobs[key].update(state="failed", error=str(exc)[:600])
-        save_jobs()
-
-
-def run_full(key, spec):
-    """One-shot pipeline used when POST /jobs includes a filename.
-
-    Inputs: key; spec with prompt, longest_mm, resolution, num_parts,
-    filename, job_id, project_name.
-    Outputs: none.
-    Side effects: run_pipeline. Unlike the other workers, this function
-    does not call save_jobs() after updating state.
-    """
-    jobs[key]["state"] = "running"
-    try:
-        report = run_pipeline(
-            spec.get("prompt", ""),
-            longest_mm=float(spec.get("longest_mm", 100)),
-            resolution=int(spec.get("resolution", 384)),
-            num_parts=int(spec.get("num_parts", 9)),
-            filename=spec.get("filename", ""),
-            job_id=spec.get("job_id") or "",
-            project_name=spec.get("project_name") or "",
-        )
-        jobs[key].update(state="done", report=report)
-    except Exception as exc:
-        jobs[key].update(state="failed", error=str(exc)[:600])
-
-
-# ---------------------------------------------------------------------------
-# HTTP handler
-# ---------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
     """Loopback JSON API for pipeline jobs and generated files."""
@@ -257,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
         Outputs: job dict, or None after sending {"error": "Unknown job"}.
         Side effects: may write a 404 response.
         """
-        data = jobs.get(key)
+        data = self.server.scheduler.store.get(key)
         if not data:
             self._send({"error": "Unknown job"}, 404)
             return None
@@ -273,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         path = urlparse(self.path).path
         if path == "/status":
-            self._send(status())
+            self._send(dict(status(), active_jobs=len(self.server.scheduler.active)))
             return
         if path.startswith("/jobs/"):
             parts = path.split("/")
@@ -283,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.endswith("/image") and data.get("report"):
                 image = Path(data["report"]["stages"]["image"]["file"])
+                if not image.is_file():
+                    return self._send({"error": "Missing image"}, 404)
                 self._send(image.read_bytes(), content_type="image/png")
                 return
             self._send(data)
@@ -305,80 +294,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         """Create jobs and advance the review state machine.
 
-        POST /jobs: prompt/brief starts a draft; filename starts run_full.
+        POST /jobs: prompt/brief starts a draft; filename runs both 3D stages.
+        POST /jobs/<id>/cancel or /retry: cancel work or retry a failed action.
         POST /jobs/<id>/redraft: new Flux drafts; seed increments by 1.
         POST /jobs/<id>/approve: reconstruct.
         POST /jobs/<id>/parts: PartCrafter.
         Busy or out-of-order transitions return 409.
         """
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", "0"))
-        spec = json.loads(self.rfile.read(length) or b"{}")
-        if path == "/jobs":
-            if not spec.get("prompt") and not spec.get("brief") and not spec.get("filename"):
-                self._send({"error": "Send a prompt or an inputs/ filename"}, 422)
-                return
-            key = uuid4().hex
-            jobs[key] = {"id": key, "state": "queued", "spec": spec}
-            save_jobs()
-            if spec.get("filename"):
-                pool.submit(run_full, key, spec)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 4_000_000:
+                raise ValueError("Invalid request size")
+            spec = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(spec, dict):
+                raise ValueError("Expected a JSON object")
+            parts = path.split("/")
+            if path == "/jobs":
+                key, action = "", "new"
+            elif len(parts) == 4 and parts[1] == "jobs" and parts[3] in {"approve", "parts", "redraft", "retry", "cancel"}:
+                key, action = parts[2:]
             else:
-                pool.submit(run_draft, key, spec)
-            self._send({"id": key, "state": "queued"}, 202)
-            return
-        if path.startswith("/jobs/") and path.endswith("/redraft"):
-            key = path.split("/")[2]
-            data = self._job(key)
-            if data is None:
-                return
-            if data.get("state") not in {"awaiting_approval", "awaiting_mesh", "done", "failed"}:
-                self._send({"error": "Wait for the current Flux draft before redrafting"}, 409)
-                return
-            brief = spec.get("brief") or spec.get("prompt") or data.get("brief") or ""
-            previous = data.get("seed")
-            seed = gen_settings.pick_seed("image", "seed", 42 if previous is None else previous, advance=True)
-            next_spec = {**(data.get("spec") or {}), **spec, "brief": brief, "prompt": brief, "seed": seed, "seeded": True}
-            if not spec.get("image"):
-                next_spec["image"] = ""
-                next_spec["source_image"] = ""
-            data.update(state="queued", brief=brief, seed=seed, spec=next_spec)
-            save_jobs()
-            pool.submit(run_draft, key, next_spec)
-            self._send({"id": key, "state": "queued"})
-            return
-        if path.startswith("/jobs/") and path.endswith("/approve"):
-            key = path.split("/")[2]
-            data = self._job(key)
-            if data is None:
-                return
-            image = (((data.get("report") or {}).get("stages") or {}).get("image") or {}).get("file")
-            # A failed job may still be approved if a draft PNG exists.
-            if data.get("state") not in {"awaiting_approval", "awaiting_mesh", "done", "failed"} or (data.get("state") == "failed" and not image):
-                self._send({"error": "Approve a finished Flux draft"}, 409)
-                return
-            spec = {**(data.get("spec") or {}), **spec}
-            data["state"] = "queued"
-            save_jobs()
-            pool.submit(run_reconstruct, key, spec)
-            self._send({"id": key, "state": "queued"})
-            return
-        if path.startswith("/jobs/") and path.endswith("/parts"):
-            key = path.split("/")[2]
-            data = self._job(key)
-            if data is None:
-                return
-            recon = (((data.get("report") or {}).get("stages") or {}).get("recon") or {}).get("file")
-            if data.get("state") not in {"awaiting_mesh", "done", "failed"} or not recon:
-                self._send({"error": "Review the reconstructed mesh before PartCrafter"}, 409)
-                return
-            spec = {**(data.get("spec") or {}), **spec}
-            data["state"] = "queued"
-            save_jobs()
-            pool.submit(run_parts, key, spec)
-            self._send({"id": key, "state": "queued"})
-            return
-        self._send({"error": "Not found"}, 404)
+                return self._send({"error": "Not found"}, 404)
+            payload, code = self.server.scheduler.submit(key, action, spec)
+        except ValueError as exc:
+            return self._send({"error": str(exc)}, 400)
+        except sqlite3.Error:
+            logging.exception("Pipeline database unavailable")
+            return self._send({"error": "Pipeline database unavailable"}, 503)
+        self._send(payload, code)
 
     def log_message(self, *_args):
         """Silence the default BaseHTTPRequestHandler access log.
@@ -391,5 +335,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"U1 mini pipeline http://{HOST}:{PORT}", flush=True)
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    from logging.handlers import RotatingFileHandler
+    with ThreadingHTTPServer((HOST, PORT), Handler) as server, ThreadPoolExecutor(max_workers=1) as pool:
+        store = JobStore(ROOT / "data/u1-pipeline-jobs.sqlite3")
+        logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[
+            RotatingFileHandler(ROOT / "data/pipeline.log", maxBytes=2_000_000, backupCount=3)])
+        server.scheduler = Scheduler(store, pool)
+        print(f"U1 mini pipeline http://{HOST}:{PORT}", flush=True)
+        server.serve_forever()

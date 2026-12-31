@@ -1,6 +1,6 @@
 # U1 Print Studio
 
-Local Linux desktop workflow for an RTX 5090. Extract the entire ZIP, including .agents. Run from the project directory. The optional OpenAI example is the only paid path. No printer control.
+Linux desktop CAD studio with CPU and optional GPU workflows. Extract the entire ZIP, including .agents. Run from the project directory. Hosted model calls may incur charges. No printer control.
 
 Both modes listen on loopback port 47831 by default. To change it, run `export U1_PORT=47832` before starting the server and in any terminal running the API client.
 
@@ -16,6 +16,115 @@ Use this path on a Linux laptop without CUDA. It requires Python 3.11 with venv 
 make setup
 make run
 ```
+
+### CPU assistant and local tools
+
+Open http://127.0.0.1:47831. The viewer, reference gallery and plate planner work without a key. To enable the CAD assistant, set an endpoint before starting the studio. For OpenAI, enter the key at the hidden prompt in Bash.
+
+```bash
+read -rs -p 'OpenAI API key ' OPENAI_API_KEY
+export OPENAI_API_KEY
+export OPENAI_MODEL=gpt-4.1
+make run
+```
+
+For another tool-capable provider, set `U1_AI_URL` to a trusted OpenAI-compatible base ending in `/v1` or a complete `/chat/completions` or `/responses` URL. Set `U1_AI_MODEL` to its model ID and supply its own key through `U1_AI_KEY`. Loopback HTTP endpoints may omit the key. Other endpoints require HTTPS and a key. The standard `OPENAI_BASE_URL` variable also works with `OPENAI_API_KEY`. A custom `U1_AI_URL` never inherits that key. Codex and Cursor can also work with local MCP servers in their own clients. The browser requires a tool-calling API and does not reuse editor logins.
+
+Try “Make a spacer 24 mm across and 4 mm high with a 6 mm bore. Export STL and STEP.” The assistant can ask for dimensions, call tools and show downloads and STL previews. Session history is in memory and expires after an hour of inactivity. Files remain under `outputs/`. The assistant sends your text, tool schemas and tool results including paths and logs to the configured provider. Hosted requests may cost money. Reference uploads stay local unless you explicitly use a tool or external client to share them.
+
+**Local MCP tools** lists the servers and their functions. Studio starts the bundled CAD, workspace, Blender, FreeCAD and Orca servers over stdio. A listed server can still lack its application. Ask the assistant to run the application status tools to check. The CPU path skips GPU photo reconstruction, Flux, Qwen and GPU coordination.
+
+* Blender uses a local `blender` executable or the optional Python runtime installed by `make setup-blender`. FreeCAD uses the project console installed by `make setup-freecad` or an existing FreeCAD installation on PATH.
+* To use running desktop add-ons instead, set `U1_BLENDER_MCP` or `U1_FREECAD_MCP` to the corresponding trusted, installed stdio command with arguments before `make run`. Commands are parsed without a shell. Global registration stays separate.
+* Built-in spacer, hinge, joint catalog and application status calls run directly. Other tools show the proposed arguments for a one-time decision. Review scripts carefully. They execute with your host permissions and can access the network and local files. MCP path checks do not sandbox Python. Declining closes that conversation.
+* The CPU API uses authenticated POST requests to `/ai/status` and `/ai/turn`. Send a JSON object with `prompt` and optionally the prior `session`. For a pending tool send the returned `session`, `review` token and boolean `allow`. The endpoint and credentials are configured on the server.
+
+### Local FreeCAD MCP
+
+On Linux x86_64, run these commands from the project root after `make setup`.
+
+```bash
+make setup-freecad
+make test-freecad
+```
+
+The installer downloads the official FreeCAD 26.3 AppImage, verifies its SHA-256 digest, and extracts the console under `vendor/freecad`. This local installation uses no system packages or running GUI. If FreeCADCmd is already on PATH, you can skip the download and run the test directly.
+
+The test starts the same stdio server used by the CPU assistant. It creates an editable spacer with a cylindrical bore, checks the STL, reopens the native document for STEP export, checks the solid dimensions and volume with CadQuery, then imports the STL as a separate mesh document. Find the files and logs in the printed `outputs/freecad-test-…` folder.
+
+Start the studio with `make run` and ask the assistant to check FreeCAD or create a part. The bundled server exposes `freecad_status`, `run_script`, `import_stl` and `export_step`. The CPU assistant shows scripts for review before running them. Mesh import creates a mesh object. STEP export requires a solid.
+
+Studio discovers this server automatically. To also expose the headless server to Codex, explicitly run `make register-freecad-local` and restart Codex. This registers `u1-freecad` for the current user. Only run trusted scripts since they execute as your account. The separate `make register-freecad` integration uses a desktop GUI add-on.
+
+### OrcaSlicer
+
+The bundled Orca MCP supports status checks, support ranking and file-only slicing. On the CPU desktop it detects a native executable or the installed `com.orcaslicer.OrcaSlicer` Flatpak. The Flatpak runs with networking disabled. To select a native slicer use `make run ORCA_BIN=/absolute/path/to/orca-slicer`. The separate Codex registration target takes an MCP server executable.
+
+Run `make test-orca` to generate a temporary spacer, verify the STL volume and STEP output, rank orientations and check for actual G-code motion commands. Its diagnostic preset is disposable. For real work use a configured 3MF or put your exported machine, process and filament JSON profiles under `inputs/`. Ask the assistant to pass machine and process paths in `settings` and material paths in `filaments` to `slice_model`. Bare STL defaults can fail on Orca 2.5. Check the machine, material and toolpath preview in Orca before printing. No MCP tool starts a print.
+
+### Service status
+
+Open **Service status** in either WebUI to see individual checks, their last successful poll times and the next scheduled refresh. Errors stay visible with the panel closed. **Check now** refreshes discovery without repeating a job. A failed progress poll means the current job state is unknown. A failed job shows its stage and error separately. A delayed response flags readings that may be stale. The CPU assistant shows a configured endpoint until you send a request, so monitoring uses no model tokens.
+
+The pod’s **Image service** row shows the model ID and backend reported by the host. Auto keeps the host model, which defaults to `black-forest-labs/FLUX.1-schnell`. Set `U1_IMAGE_MODEL` before startup to override Auto.
+
+The CPU page checks every 30 seconds. The pod checks services every five seconds and progress every second during work or every five seconds when idle. Failed polls back off up to 30 seconds. Polling pauses in hidden tabs and resumes when you return.
+
+### Image profiles
+
+On the GPU host, update the image environment and stage weights explicitly. Fast and Balanced share one download. Existing Schnell weights stay in place.
+
+```bash
+make setup-text
+make setup-profile PROFILE=balanced
+make check-vendors
+make pod-build
+make pod
+```
+
+Select a project and open **Text-image-3D-PartCrafter → Describe your object → Image profile**. The project saves the selection for future drafts and revisions. Existing projects start on Auto.
+
+| Profile | Model | Draft size | Weight setup |
+|---|---|---|---|
+| Auto | Host default | Settings or host default | Existing host configuration |
+| Fast | FLUX.2 Klein 4B | 512 × 512 | `make setup-profile PROFILE=fast` |
+| Balanced | FLUX.2 Klein 4B | 1024 × 1024 | `make setup-profile PROFILE=balanced` |
+| Quality | FLUX.2 Klein 9B | 1024 × 1024 | `make setup-profile PROFILE=quality` |
+| Legacy | FLUX.1 Schnell | 1024 × 1024 | `make setup-profile PROFILE=legacy` |
+
+[Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) uses Apache 2.0. [Klein 9B](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B) uses the FLUX non-commercial license. Review its terms and obtain model access before staging Quality. For gated downloads, authenticate on the GPU host using your Hugging Face environment.
+
+Named profiles use local Diffusers weights and override resolution. Auto retains the original backend selection and size settings. Klein uses the selected reference image directly for revisions, with guidance 1 and four steps by default. Schnell LoRAs, CFG, negative prompts and img2img denoise settings apply only to Schnell. Clear any selected Schnell LoRA before switching to Klein. An unavailable named profile fails visibly so a comparison never silently switches models.
+
+Under **Service status**, **Image service** reports the host model and **Last draft** shows model preparation time, generation time including PNG save, and peak PyTorch CUDA memory allocated during the request in MiB. External vLLM runs show VRAM as unavailable. Each generation’s `pipeline.json` retains per-draft readings under `stages.image.samples`. Compare the same prompt, seed and step count across profiles. Compare first-load and warm drafts separately, then reconstruct each candidate at the same mesh detail to assess printability.
+
+### Vendor checks
+
+`make setup` checks the CPU installation, MCP sources and available local runtimes and models. Missing optional assets appear with setup hints. To enforce specific host requirements, use e.g. `make setup U1_REQUIRED_ASSETS=blender,freecad,orca`. The same option works with `make pod-build`.
+
+Before stopping services, `make pod-build` checks required sources and any configured Orca and GGUF mounts. Inside the image it checks Python, Blender, FreeCAD, llama-server and the MCP tools, including an actual FreeCAD export. Host GPU environments, weights and vendor directories stay outside the image. A host Flatpak installation of Orca works for the CPU studio. For pod slicing configure a compatible executable with `ORCA_BIN` during `make install`. Asset checks verify file presence and permissions. Use the integration tests to verify operation.
+
+### Verification and recovery
+
+| Command | Purpose |
+|---|---|
+| `make check-vendors` | Inspect host assets without installing anything |
+| `make check-pod-assets` | Check build inputs and host mounts without stopping services |
+| `make doctor` | Check the CPU environment and list optional GPU assets |
+| `make status` | Probe running sidecars and show host RAM and GPU usage |
+| `make benchmark` | Time 500 synthetic database operations and summarize locally recorded stage times |
+| `make test` | Run the CPU suite including recovery and stress tests |
+| `make test-recovery` | Exercise restart recovery, cancellation, warm workers and GPU handoff using test doubles |
+| `make test-stress` | Check concurrent submissions, duplicate approvals and discovery caching |
+| `make test-mcp` | Verify CAD exports and the CPU assistant using real MCP servers and a simulated provider |
+
+The pipeline service migrates `data/u1-pipeline-jobs.json` to `data/u1-pipeline-jobs.sqlite3` once, preserving the original. Invalid JSON stops migration so it can be repaired. On startup, unfinished actions become failed. Completed stages and pending reviews survive. While the service is stopped, back up the database together with any WAL files. The service logs stage durations in `data/pipeline.log` with three rotated backups.
+
+POST `/jobs/{id}/cancel` or `/jobs/{id}/retry` with an empty JSON object on the pipeline service. The pod proxy uses `/api/pipeline/{id}/cancel` and `/api/pipeline/{id}/retry`. Cancellation interrupts managed subprocesses and takes effect between requests for an in-flight image call. Retry repeats the last failed or cancelled action, including both stages of a one-shot filename job. Settings in seconds are `U1_IMAGE_TIMEOUT` (1200), `U1_RECON_TIMEOUT` (600), `U1_PARTS_TIMEOUT` (1800), `U1_CAD_TIMEOUT` (300) and `U1_GPU_LOCK_TIMEOUT` (120).
+
+For GPU machines, rebuild the pod using `make pod-build` before restarting with `make pod`. The coordinator and pod now share a renewable claim token. Lower-resolution reconstruction shares the primary lock whenever its GPU UUID matches the image GPU. Dashboard discovery caches model probes for 60 seconds and MCP inventory for five minutes. Progress polling slows while idle and pauses in hidden tabs.
+
+For an experimental warm-worker comparison run `U1_WARM_WORKERS=1 make pod`. The default remains isolated per-stage processes. Compatible TripoSR and PartCrafter workers cache model factories and return weights to CPU memory between jobs. They retire on error, after `U1_WORKER_IDLE` seconds (120), below `U1_WORKER_FREE_MB` (12000) or above `U1_WORKER_RSS_MB` (16000) at stage boundaries. Compare repeated jobs at identical settings with `make benchmark`. Vendor CLI changes may require leaving reuse disabled. Octree flags are sent only when the local PartCrafter script supports them.
 
 Optional registration with Codex uses `make register-cad`. To test the local MCP connection without registering it globally, run `make test-mcp`. It creates example STEP and STL files under outputs/ and validates mesh volumes and dimensions.
 
@@ -44,11 +153,11 @@ make install
 make pod
 ```
 
-Use `make pod-dev` while changing the studio. Developer mode starts the on-disk `Qwen2.5-7B-Instruct` Q4_K_M model and keeps Flux drafts at 512 px. Each prompt writes 3 draft images by default. Use the Draft count scaler to choose 1 to 6 images. Rebuild the pod image with `make pod-build`, which stops the pod, Qwen, Flux, the pipeline service, the GPU coordinator and their child workloads first so the rebuild does not compete with those services for memory. `make pod` and `make pod-dev` also stop leftovers before starting, and interrupted Flux or 3D jobs are marked failed instead of remaining queued.
+Use `make pod-dev` while changing the studio. Developer mode starts the on-disk `Qwen2.5-7B-Instruct` Q4_K_M model and defaults Auto drafts to 512 px. Each prompt writes 3 draft images by default. Use the Draft count scaler to choose 1 to 6 images. Rebuild the pod image with `make pod-build`, which stops the pod, Qwen, Flux, the pipeline service, the GPU coordinator and their child workloads first so the rebuild does not compete with those services for memory. `make pod` and `make pod-dev` also stop leftovers before starting, and interrupted Flux or 3D jobs are marked failed instead of remaining queued.
 
 `make install` runs the install wizard. It builds `localhost/u1-design-local:offline`, seeks local OpenAI-compatible endpoints such as Ollama, LM Studio, llama.cpp and vLLM, and asks whether to install the GPU components for text-to-image, image-to-3D, PartCrafter and vLLM when local VRAM is sufficient. Press Enter to accept the defaults. For an unattended run use `U1_INSTALL_YES=1 make install`. Set `U1_INSTALL_GPU=0` to skip the GPU questions. The image already contains the local skill, CadQuery, Blender, FreeCAD, the studio helpers and the MCP servers for CAD, workspace files, Blender, FreeCAD, Orca and photo reconstruction. The model does not download those tools at runtime.
 
-Open http://127.0.0.1:47832 after `make pod`. The pod is the sandbox for tools and files. `make pod` first checks for an RTX 5090 with at least 24 GB. If that GPU is present, it starts a local vLLM runtime with the on-disk `Qwen3-32B-Q4_K_M.gguf` file. If there is no suitable 5090, or the local runtime cannot start, it prompts for a frontier model API key and stores it in `.u1-frontier.json`, which Git ignores. A frontier model may receive the chat needed for the design. Project files stay in the pod. Each project gets its own folder named from the project title under `outputs/`. New pipeline generations keep that project name and add the next number, such as `Owl-figurine-01`. The Downloads list and zip show only the current project's files. After PartCrafter finishes, the studio shows `3D assets created, move to Agentic CAD for further refinement`. You can redraft, reconstruct, or run PartCrafter again for the next numbered generation. Upload an existing STL in the app to inspect it and ask the skill for adjustments. The original stays in `inputs/`. Adjusted files are written under the current project's outputs folder and can be downloaded. Create or select a project in the app before sending a design request. Each project keeps its own memory, Flux draft, markup, conversation log and decisions in `data/u1-memory.sqlite` and `data/artifacts/<project-id>/` so later turns can reuse that project's dimensions, constraints, tool results and accepted decisions. LangGraph checkpoints each job stage in `data/u1-graph.sqlite` and resumes after a failed code-3d or text-image-3d step. The model viewer loads local STL files, opens in a top-down view, shows the true 270 × 270 mm U1 print bed with the model centered on that bed, compass labels, a 10 mm grid and 1 mm ticks, lets you select and tag a part or region, preview a manual transform, and send notes such as “make this part 20% larger” to the agent. The studio shows a progress bar while the agent, Flux, or 3D stages are working. The pipeline status card polls every second and shows the current Flux draft, step, elapsed time, GPU owner and pipeline stage. Run `make discover` to refresh the endpoint list. Stop the pod and the local studio services with `make pod-stop`. Export the image for another air-gapped machine with `make pod-save`.
+Open http://127.0.0.1:47832 after `make pod`. The pod is the sandbox for tools and files. `make pod` first checks for an RTX 5090 with at least 24 GB. If that GPU is present, it starts a local vLLM runtime with the on-disk `Qwen3-32B-Q4_K_M.gguf` file. If there is no suitable 5090, or the local runtime cannot start, it prompts for a frontier model API key and stores it in `.u1-frontier.json`, which Git ignores. A frontier model may receive the chat needed for the design. Project files stay in the pod. Each project gets its own folder named from the project title under `outputs/`. New pipeline generations keep that project name and add the next number, such as `Owl-figurine-01`. The Downloads list and zip show only the current project's files. After PartCrafter finishes, the studio shows `3D assets created, move to Agentic CAD for further refinement`. You can redraft, reconstruct, or run PartCrafter again for the next numbered generation. Upload an existing STL in the app to inspect it and ask the skill for adjustments. The original stays in `inputs/`. Adjusted files are written under the current project's outputs folder and can be downloaded. Create or select a project in the app before sending a design request. Each project keeps its own memory, Flux draft, markup, conversation log and decisions in `data/u1-memory.sqlite` and `data/artifacts/<project-id>/` so later turns can reuse that project's dimensions, constraints, tool results and accepted decisions. LangGraph checkpoints each job stage in `data/u1-graph.sqlite` and resumes after a failed code-3d or text-image-3d step. The model viewer loads local STL files, opens in a top-down view, shows the true 270 × 270 mm U1 print bed with the model centered on that bed, compass labels, a 10 mm grid and 1 mm ticks, lets you select and tag a part or region, preview a manual transform, and send notes such as “make this part 20% larger” to the agent. The studio shows a progress bar while the agent, Flux, or 3D stages are working. During active work the pipeline status card polls every second and shows the current Flux draft, step, elapsed time, GPU owner and pipeline stage. Run `make discover` to refresh the endpoint list. Stop the pod and the local studio services with `make pod-stop`. Export the image for another air-gapped machine with `make pod-save`.
 
 ## Image, 3D and PartCrafter parts
 
@@ -99,7 +208,7 @@ The server saves orientation-corrected PNGs under inputs/ with unique names. The
 
 ## Optional application connectors
 
-The project skill chooses from tools available to Codex. The browser and standalone OpenAI job adapter do not orchestrate MCP. Registration changes your Codex configuration. Check make mcp-list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.
+The project skill chooses from tools available to Codex. The CPU assistant uses its own MCP connections. The standalone GPU job adapter submits HTTP jobs. Registration changes your Codex configuration. Check make mcp-list first. Register only desired tools, review third-party packages and use trusted local documents since these add-ons can execute code.
 
 | Application | Setup before registration | Registration |
 |---|---|---|
@@ -126,7 +235,9 @@ Open http://127.0.0.1:47831 in the same desktop session. The launcher selects th
 * The UI downloads STL and shows a mesh report. Job history is in memory. Files persist under inputs/ and outputs/. No automatic toolpath validation.
 * The optional Codex skill lives in [.agents/skills/u1-design](.agents/skills/u1-design/SKILL.md). Start Codex from this folder and ask “Use $u1-design to design an articulated owl with a fixed base.” It prompts for slicer use, installation guidance or files only. See [Orca setup](.agents/skills/u1-design/orca.md). The upstream MCP requires a compatible separate install for automation.
 
-## Local API and optional OpenAI client
+## GPU studio API and optional OpenAI job client
+
+The following job examples use `make run-gpu`. For CPU requests use the assistant API above.
 
 GET http://127.0.0.1:47831/openapi.json provides the OpenAPI 3.1 schema. Keep loopback private. The same-user UI embeds the session token. This does not protect against other users on the same machine. Do not expose or tunnel the server. In a second terminal enter the token printed by the studio.
 

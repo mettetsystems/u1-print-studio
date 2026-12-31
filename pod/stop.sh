@@ -2,8 +2,7 @@
 # Stop the skill pod and every host service or child workload started for it.
 # Role: tear down Podman/kubectl pod U1_POD_NAME (default u1-design-local),
 # kill pid-file and pattern-matched host processes, wait for studio ports to
-# go idle, mark interrupted pipeline jobs failed, and remove GPU coordinator
-# lock files.
+# go idle and remove GPU state. The next pipeline startup repairs jobs.
 # Invoked by `make pod-stop`, by `make pod-build` before the image rebuild,
 # and by pod/run.sh before every start. Ports watched: 47832 studio, 47833
 # pipeline, 47834 image, 47835 GPU coordinator, 8081 local chat model, 8099
@@ -30,13 +29,9 @@ pgid_of() {
   ps -o pgid= -p "$1" 2>/dev/null | tr -d '[:space:]'
 }
 
-# Direct children of pid. ps prints one pid per line; tr -d '[:space:]' then
-# removes newlines as well as spaces, so multiple children become one token.
-# --ppid lists direct children. tr -d '[:space:]' also removes newlines, so
-# several child pids collapse into one token; the for-loop then walks characters
-# unless a single child was returned. Callers still recurse through stop_pid.
+# Preserve PID separators when a process has multiple worker children.
 children_of() {
-  ps -o pid= --ppid "$1" 2>/dev/null | tr -d '[:space:]'
+  ps -o pid= --ppid "$1" 2>/dev/null || true
 }
 
 # Recursively stop pid and descendants. TERM first, then KILL after ~5 s.
@@ -54,7 +49,7 @@ stop_pid() {
     stop_pid "$child"
   done
   # Capture the group id before TERM, because a dying process may disappear from ps.
-  pgid="$(pgid_of "$pid")"
+  pgid="$(pgid_of "$pid")" || return 0
   # SIGTERM first so servers can flush and exit. Failure is ignored.
   kill -TERM "$pid" >/dev/null 2>&1 || true
   # A setsid child from run.sh or model_boot.py is its own group leader.
@@ -101,44 +96,12 @@ port_busy() {
   ss -ltn "sport = :$port" 2>/dev/null | grep -q ":$port"
 }
 
-# After services die, rewrite data/u1-pipeline-jobs.json so queued, drafting,
-# or running jobs become failed with "Interrupted by service shutdown".
-# Invalid JSON or a missing file is left unchanged. The Python body is a
-# quoted heredoc.
-# After processes die, rewrite in-flight pipeline jobs so the UI does not
-# keep showing queued/drafting/running. The Python body is a quoted heredoc.
-repair_pipeline_jobs() {
-  python3 - "$ROOT" <<'PY'
-import json
-import sys
-from pathlib import Path
-path = Path(sys.argv[1]) / "data" / "u1-pipeline-jobs.json"
-if not path.is_file():
-    raise SystemExit(0)
-try:
-    jobs = json.loads(path.read_text(encoding="utf-8"))
-except json.JSONDecodeError:
-    raise SystemExit(0)
-changed = False
-for job in jobs.values():
-    if job.get("state") in {"queued", "drafting", "running"}:
-        job["state"] = "failed"
-        job["error"] = "Interrupted by service shutdown"
-        changed = True
-if changed:
-    path.write_text(json.dumps(jobs, indent=2) + "\n", encoding="utf-8")
-PY
-}
-
-# Remove the pod from whichever runtime is installed. Failures are ignored so
-# a missing pod does not abort host-service cleanup.
-# Remove the pod from every installed runtime. Failures are ignored so a
-# missing pod does not skip host-service cleanup.
+# Match the launcher's runtime selection so a local Podman stop never
+# waits on an unrelated Kubernetes context.
 if command -v podman >/dev/null; then
   podman pod rm -f "$POD" >/dev/null 2>&1 || true
-fi
-if command -v kubectl >/dev/null; then
-  kubectl delete pod "$POD" --ignore-not-found >/dev/null 2>&1 || true
+elif command -v kubectl >/dev/null; then
+  kubectl delete pod "$POD" --ignore-not-found --request-timeout=10s --timeout=30s >/dev/null 2>&1 || true
 fi
 
 # Pid files written by run.sh (pipeline, image, gpu-coord) and model_boot.py
@@ -169,6 +132,8 @@ stop_matching "vllm serve .*8099"
 stop_matching "$ROOT/reference.py"
 stop_matching "$ROOT/vendor/TripoSR"
 stop_matching "$ROOT/trellis_recon.py"
+stop_matching "$ROOT/model_worker.py"
+stop_matching "$ROOT/vendor/PartCrafter/scripts/inference_partcrafter.py"
 
 # Wait up to ~5 s for the watched ports to stop listening.
 for _ in $(seq 1 25); do
@@ -184,8 +149,8 @@ for _ in $(seq 1 25); do
   sleep 0.2
 done
 
-repair_pipeline_jobs
-rm -f /tmp/u1-gpu-coord.lock /tmp/u1-gpu-coord.json /tmp/u1-llama.json
+# Recovery runs after the pipeline binds its port. Keep the flock inode stable.
+rm -f /tmp/u1-gpu-coord.json /tmp/u1-llama.json
 
 # If any watched port is still busy, report them and exit 1 so Make fails.
 left=()

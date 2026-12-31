@@ -1,8 +1,8 @@
-"""Loopback image endpoint. Prefer vLLM-Omni; fall back to a local FLUX loader.
+"""Loopback image endpoint. Serve FLUX profiles with Diffusers or Auto with optional vLLM-Omni.
 
 Role
 ----
-This process owns Flux.1-schnell for the studio. It loads the model,
+This process owns FLUX.1 Schnell and FLUX.2 Klein for the studio. It loads the model,
 samples txt2img or img2img, optionally applies a LoRA, then sleeps or
 unloads so Qwen or PartCrafter can use the GPU. Host RAM is checked
 before load and after generate; weights that leave bf16 or a process
@@ -43,12 +43,13 @@ from lora import list_loras, lora_scale, lora_trigger, resolve_lora
 from prompts import IMAGE_NEGATIVE, image_prompt, image_redraft_prompt
 from u1_dev import enabled as dev_enabled, image_size
 import gen_settings
+import image_profiles
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("U1_IMAGE_PORT", "47834"))
 VLLM_PORT = int(os.environ.get("U1_VLLM_IMAGE_PORT", "8099"))
 ROOT = Path(__file__).resolve().parent
-MODEL = os.environ.get("U1_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
+MODEL, _ = image_profiles.resolve("auto")
 # One generate/load/unload at a time. A second POST gets 409.
 LOCK = threading.Lock()
 STATE = {
@@ -58,6 +59,9 @@ STATE = {
     "backend": "diffusers",
     "last_error": "",
     "model": MODEL,
+    "profile": "auto",
+    "size": None,
+    "metrics": {},
     "lora": "",
     "lora_scale": 1.0,
     "steps": 0,
@@ -245,10 +249,9 @@ def status():
     Inputs: none.
     Outputs: dict with service, loaded, sleeping, busy, backend, model,
     lora, loras, last_error, progress, endpoint, vllm.
-    Side effects: choose_backend(); may query vLLM /is_sleeping.
+    Side effects: may query vLLM /is_sleeping.
     loaded is True only when STATE says loaded and the backend is awake.
     """
-    STATE["backend"] = choose_backend()
     sleeping = STATE["sleeping"]
     if STATE["backend"] == "vllm" and vllm_ready():
         try:
@@ -263,6 +266,9 @@ def status():
         "busy": STATE["busy"],
         "backend": STATE["backend"],
         "model": STATE["model"],
+        "profile": STATE["profile"],
+        "metrics": STATE["metrics"],
+        "installed_profiles": image_profiles.available(),
         "lora": STATE.get("lora") or "",
         "lora_scale": STATE.get("lora_scale", 1.0),
         "loras": list_loras(),
@@ -588,6 +594,20 @@ def apply_lora(pipe, name, scale=1.0):
 # Diffusers load / unload and pipeline wrappers
 # ---------------------------------------------------------------------------
 
+def klein():
+    return STATE["model"] in (image_profiles.KLEIN, image_profiles.QUALITY)
+
+
+def select_profile(profile):
+    """Called under the service lock and GPU claim before loading or sampling."""
+    model, size = image_profiles.resolve(profile)
+    if STATE["model"] != model:
+        unload()
+    STATE.update(profile=profile, model=model, size=size, metrics={})
+    if profile != "auto" and not image_profiles.installed(model):
+        raise RuntimeError(f"Missing {model}. Run make setup-profile PROFILE={profile} on the GPU host.")
+
+
 def load_diffusers(lora="", scale=1.0):
     """Load FluxPipeline in bf16 with CPU offload, then apply LoRA.
 
@@ -598,12 +618,19 @@ def load_diffusers(lora="", scale=1.0):
     global PIPE
     if PIPE is None:
         import torch
-        from diffusers import FluxPipeline
+        if klein():
+            try:
+                from diffusers import Flux2KleinPipeline as Pipeline
+            except ImportError as exc:
+                raise RuntimeError("Klein requires updated Diffusers. Run make setup-text.") from exc
+        else:
+            from diffusers import FluxPipeline as Pipeline
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available for the image endpoint")
         ensure_memory(need_load=True)
         set_progress("loading", 0, 0, "Loading Flux")
-        pipe = FluxPipeline.from_pretrained(MODEL, torch_dtype=torch.bfloat16)
+        pipe = Pipeline.from_pretrained(STATE["model"], torch_dtype=torch.bfloat16,
+                                        local_files_only=STATE["profile"] != "auto" or klein())
         PIPE = ensure_bf16(arm_offload(pipe))
         ensure_rss()
     apply_lora(PIPE, lora, scale)
@@ -688,14 +715,23 @@ def img2img_pipeline():
     return pipe
 
 
-def load(lora="", scale=1.0):
+def generation_backend(force_diffusers=False):
+    if force_diffusers or klein() or STATE["profile"] != "auto":
+        return "diffusers"
+    return choose_backend()
+
+
+def load(lora="", scale=1.0, backend=None):
     """Wake vLLM or load Diffusers. LoRA forces Diffusers.
 
     Inputs: optional LoRA name and scale.
     Outputs: status() dict.
     Side effects: start_vllm/vllm_wake or load_diffusers.
     """
-    STATE["backend"] = "diffusers" if lora else choose_backend()
+    backend = backend or generation_backend(lora)
+    if STATE["loaded"] and backend != STATE["backend"]:
+        unload()
+    STATE["backend"] = backend
     if STATE["backend"] == "vllm":
         start_vllm()
         vllm_wake()
@@ -712,6 +748,8 @@ def unload():
     Outputs: status() dict.
     Side effects: unload_diffusers or vllm_sleep.
     """
+    if PIPE is None and not STATE["loaded"] and STATE["sleeping"]:
+        return status()
     if PIPE is not None or STATE.get("backend") == "diffusers":
         unload_diffusers()
     elif STATE.get("backend") == "vllm" and vllm_ready():
@@ -730,6 +768,8 @@ def flux_options(img2img=False):
     chosen = gen_settings.overrides("image")
     width = chosen.get("width") or chosen.get("height") or image_size()
     height = chosen.get("height") or chosen.get("width") or image_size()
+    if STATE["size"]:
+        width = height = STATE["size"]
     cfg = chosen.get("cfg", 1.0)
     negative = chosen.get("negative") or IMAGE_NEGATIVE
     # Flux only honours a negative prompt through true CFG, which doubles the work per step.
@@ -807,6 +847,26 @@ def resolve_source_image(value):
         if top not in {"inputs", "outputs"}:
             raise ValueError("Source image must stay under inputs/ or outputs/")
     return path
+
+
+def generate_klein(prompt, dest, source, system, seed):
+    """Distilled Klein accepts an optional reference directly, without Schnell CFG or strength."""
+    import torch
+    from PIL import Image
+    opts = flux_options()
+    text = flux_text(prompt, system, redraft=bool(source))
+    reference = None
+    if source:
+        with Image.open(source) as original:
+            reference = original.convert("RGB")
+    steps = opts["steps"]
+    set_progress("generating", 0, steps, f"Klein step 0/{steps}")
+    image = PIPE(prompt=text, image=reference, width=opts["width"], height=opts["height"],
+                 guidance_scale=1.0, num_inference_steps=steps,
+                 generator=torch.Generator("cpu").manual_seed(int(seed)),
+                 callback_on_step_end=on_flux_step).images[0]
+    image.save(dest)
+    return {"file": str(dest), "prompt": text, "backend": "diffusers"}
 
 
 def generate_diffusers(prompt, dest, system=None, seed=42):
@@ -890,7 +950,7 @@ def generate_img2img(prompt, dest, source, system=None, seed=42, strength=0.4):
     }
 
 
-def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0):
+def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="", image="", strength=0.4, hold=False, draft=0, drafts=0, image_profile="auto"):
     """Claim the GPU, sample one image, then hold or unload Flux.
 
     Inputs: prompt; dest; system; seed; LoRA name/scale/trigger; optional
@@ -910,24 +970,44 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     source = resolve_source_image(image)
     system = system or flux_options()["style"]
     from gpu_coord import claim, release
-    claim("flux")
     held = False
     PROGRESS["started"] = time.time()
     PROGRESS["draft"] = int(draft or 0)
     PROGRESS["drafts"] = int(drafts or 0)
+    claim("flux")
     try:
+        select_profile(image_profile)
+        if klein() and lora:
+            raise ValueError("Clear the Schnell LoRA before using Klein or select Legacy.")
         ensure_memory(need_load=PIPE is None)
-        if source or lora:
-            STATE["backend"] = "diffusers"
-            load_diffusers(lora, scale)
-        else:
-            load(lora, scale)
-        if source:
+        cuda = None
+        backend = generation_backend(source or lora)
+        if backend == "diffusers":
+            import torch
+            if torch.cuda.is_available():
+                cuda = torch.cuda
+                cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        load(lora, scale, backend)
+        if cuda:
+            cuda.synchronize()
+        loaded = time.perf_counter()
+        if klein():
+            result = generate_klein(text, dest, source, system, seed)
+        elif source:
             result = generate_img2img(text, dest, source, system, seed, strength)
         elif STATE["backend"] == "vllm":
             result = generate_vllm(text, dest, system, seed)
         else:
             result = generate_diffusers(text, dest, system, seed)
+        if cuda:
+            cuda.synchronize()
+        STATE["metrics"] = {
+            "load_seconds": round(loaded - started, 3),
+            "generation_seconds": round(time.perf_counter() - loaded, 3),
+            "peak_vram_mib": round(cuda.max_memory_allocated() / 2**20) if cuda else None,
+        }
+        result.update(model=STATE["model"], profile=image_profile, metrics=STATE["metrics"])
         reclaim_cuda()
         ensure_bf16(IMG_PIPE or PIPE)
         ensure_rss()
@@ -945,7 +1025,7 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
             raise RuntimeError("Flux ran out of memory and was unloaded. Retry the draft.") from exc
         raise
     finally:
-        release("" if held else "qwen")
+        release("" if held or STATE["loaded"] else "qwen", already_offloaded=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1004,17 +1084,25 @@ class Handler(BaseHTTPRequestHandler):
         STATE["busy"] = True
         try:
             if path == "/load":
-                from gpu_coord import claim
+                from gpu_coord import claim, release
                 claim("flux")
-                self._send(load())
+                try:
+                    select_profile(payload.get("image_profile", "auto"))
+                    result = load()
+                finally:
+                    # Keep weights warm, but let other roles take the GPU.
+                    release("")
+                self._send(result)
             elif path == "/offload" or (path == "/unload" and payload.get("hold")):
                 self._send(unload())
             elif path == "/unload":
-                from gpu_coord import release
+                from gpu_coord import claim, release
+                claim("flux")
                 try:
-                    self._send(unload())
+                    result = unload()
                 finally:
-                    release("qwen")
+                    release("" if STATE["loaded"] else "qwen", already_offloaded=True)
+                self._send(result)
             else:
                 raw = str(payload.get("path") or payload.get("filename") or f"{uuid4().hex}.png")
                 rel = Path(raw)
@@ -1039,6 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
                     bool(payload.get("hold")),
                     payload.get("draft") or 0,
                     payload.get("drafts") or 0,
+                    payload.get("image_profile", "auto"),
                 )
                 result.update(status())
                 self._send(result)
@@ -1085,5 +1174,6 @@ if __name__ == "__main__":
     import signal
     signal.signal(signal.SIGTERM, stop_image_children)
     signal.signal(signal.SIGINT, stop_image_children)
+    STATE["backend"] = choose_backend()
     print(f"U1 image endpoint http://{HOST}:{PORT} backend={choose_backend()}", flush=True)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

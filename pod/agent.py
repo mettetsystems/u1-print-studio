@@ -15,9 +15,11 @@ or PartCrafter can sleep the chat model. complete_text writes Flux briefs
 for graph.run_pipeline_stage via draft_brief().
 """
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
@@ -86,6 +88,15 @@ def load_servers():
     servers = []
     python = os.environ.get("U1_PYTHON", sys.executable)
     for item in data["servers"]:
+        if os.getenv("U1_CAD_ONLY") == "1":
+            if item["name"] == "u1-photo":
+                continue
+            if item["name"] in ("blender", "freecad"):
+                command = os.getenv("U1_" + item["name"].upper() + "_MCP")
+                if command:
+                    import shlex
+                    servers.append({"name": item["name"], "command": shlex.split(command)})
+                    continue
         command = [python if part == "python" else part for part in item["command"]]
         script = command[1]
         if not Path(script).is_absolute():
@@ -94,7 +105,49 @@ def load_servers():
     return servers
 
 
-async def list_mcp_tools():
+def mcp_environment():
+    """Keep host API credentials out of local tools and their child processes."""
+    if os.getenv("U1_CAD_ONLY") == "1":
+        keys = ("HOME", "PATH", "USER", "LANG", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+                "WAYLAND_DISPLAY", "ORCA_BIN", "U1_CAD_TIMEOUT", "U1_CAD_ONLY", "TMPDIR")
+        env = {key: os.environ[key] for key in keys if key in os.environ}
+    else:
+        env = dict(os.environ)
+    return dict(env, U1_ROOT=str(ROOT), U1_OFFLINE="1")
+
+
+class Snapshot:
+    """Coalesce concurrent refreshes and expire successful results on a monotonic clock."""
+    def __init__(self, ttl):
+        self.ttl = ttl
+        self.until = 0
+        self.checked = None
+        self.lock = asyncio.Lock()
+
+    async def get(self, fetch):
+        async with self.lock:
+            loop = asyncio.get_running_loop()
+            if loop.time() >= self.until:
+                self.value = await fetch()
+                self.checked = time.time()
+                self.until = loop.time() + self.ttl
+            return self.value
+
+
+_inventory = Snapshot(300)
+
+
+def mcp_checked():
+    return _inventory.checked
+
+
+async def list_mcp_tools(force=False):
+    if force:
+        _inventory.until = 0
+    return await _inventory.get(_probe_servers)
+
+
+async def _probe_servers():
     """Start each MCP server, list its tools, and shut it down.
 
     Returns a list of {"name", "ok", "tools", optional "error"}. Each tool
@@ -104,12 +157,11 @@ async def list_mcp_tools():
     """
     # list_mcp_tools starts each server, lists tools, and shuts it down.
     # A server that fails to start is recorded with ok=False rather than aborting.
-    inventory = []
-    for server in load_servers():
+    async def probe(server):
         params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
-                                       env={**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"})
+                                       env=mcp_environment())
         try:
-            async with stdio_client(params) as (reader, writer):
+            async with asyncio.timeout(15), stdio_client(params) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     await client.initialize()
                     tools = []
@@ -121,10 +173,29 @@ async def list_mcp_tools():
                             "description": tool.description or tool.name,
                             "schema": tool.inputSchema or {"type": "object", "properties": {}},
                         })
-                    inventory.append({"name": server["name"], "ok": True, "tools": tools})
+                    row = {"name": server["name"], "ok": True, "tools": tools}
+                    # Only run the known, read-only status calls of bundled adapters.
+                    name = server["name"]
+                    if name in ("blender", "freecad", "orca") and not os.getenv(f"U1_{name.upper()}_MCP"):
+                        result = await client.call_tool(name + "_status", {})
+                        if result.isError:
+                            row["error"] = "Application probe failed"
+                        else:
+                            info = result.structuredContent or json.loads(result.content[0].text)
+                            row["available"] = bool(info.get("available"))
+                            row["runtime"] = info.get("runtime") or Path(info.get("binary") or "").name
+                    return row
         except Exception as exc:
-            inventory.append({"name": server["name"], "ok": False, "error": str(exc)[:400], "tools": []})
-    return inventory
+            return {"name": server["name"], "ok": False, "error": str(exc)[:400] or type(exc).__name__, "tools": []}
+
+    # Bound cold-start memory while allowing two independent probes at a time.
+    limit = asyncio.Semaphore(2)
+
+    async def limited(server):
+        async with limit:
+            return await probe(server)
+
+    return await asyncio.gather(*(limited(server) for server in load_servers()))
 
 
 async def call_mcp(qualified, arguments, job_id=None):
@@ -139,13 +210,13 @@ async def call_mcp(qualified, arguments, job_id=None):
     server_name, tool_name = qualified.split("__", 1)
     server = next(item for item in load_servers() if item["name"] == server_name)
     # Tool sessions also force U1_ROOT and U1_OFFLINE.
-    env = {**os.environ, "U1_ROOT": str(ROOT), "U1_OFFLINE": "1"}
+    env = mcp_environment()
     # Workspace tools use U1_JOB_ID to rewrite outputs/ into the project folder.
     if job_id:
         env["U1_JOB_ID"] = str(job_id)
     params = StdioServerParameters(command=server["command"][0], args=server["command"][1:],
                                    env=env)
-    async with stdio_client(params) as (reader, writer):
+    async with asyncio.timeout(int(os.getenv("U1_CAD_TIMEOUT", "300")) + 15), stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as client:
             await client.initialize()
             result = await client.call_tool(tool_name, arguments or {})
@@ -296,7 +367,7 @@ def call_memory(store, job_id, name, arguments):
 # GPU occupancy and one-shot model completions
 # ---------------------------------------------------------------------------
 
-def gpu_session(role="qwen"):
+def gpu_session(endpoint, role="qwen"):
     """Context manager that asks the GPU coordinator to occupy `role`.
 
     Default role is qwen for chat. remote_occupy lives in the repo-root
@@ -304,6 +375,8 @@ def gpu_session(role="qwen"):
     """
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
+    if endpoint.get("remote") or endpoint.get("label") == "frontier":
+        return nullcontext()
     # gpu_session asks the GPU coordinator to occupy role, default qwen for chat.
     # ROOT is added to sys.path because gpu_coord lives at the repository root.
     from gpu_coord import remote_occupy
@@ -334,7 +407,7 @@ def complete_text(prompt, endpoint=None):
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
         raise RuntimeError("No local model endpoint is reachable.")
-    with gpu_session("qwen"):
+    with gpu_session(endpoint):
         return _complete_text(prompt, endpoint)
 
 
@@ -370,7 +443,7 @@ def complete_json(prompt, endpoint=None):
     endpoint = endpoint or discover().get("selected")
     if not endpoint:
         raise RuntimeError("No local model endpoint is reachable.")
-    with gpu_session("qwen"):
+    with gpu_session(endpoint):
         data = post_chat(endpoint, {
             "model": endpoint.get("model") or "local",
             "messages": [
@@ -561,7 +634,7 @@ async def chat(messages, endpoint=None, job_id=None):
     """
     # chat creates or touches the job, records user facts, lists MCP tools, and
     # builds a two-message history (system + latest user text).
-    endpoint = endpoint or discover().get("selected")
+    endpoint = endpoint or (await asyncio.to_thread(discover)).get("selected")
     if not endpoint:
         raise RuntimeError("No local model endpoint is reachable. Start a local server, then run make discover.")
     store = open_store()
@@ -579,13 +652,12 @@ async def chat(messages, endpoint=None, job_id=None):
     from artifacts import record_request
     record_request(job_id, query)
     history = [
-        {"role": "system", "content": build_system(endpoint, inventory, store, job_id, query, compact)},
+        {"role": "system", "content": await asyncio.to_thread(build_system, endpoint, inventory, store, job_id, query, compact)},
         {"role": "user", "content": query},
     ]
     transcript = []
     use_tools = True
-    with gpu_session("qwen"):
-        return await _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact)
+    return await _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact)
 
 
 def compact_tools(inventory):
@@ -595,6 +667,12 @@ def compact_tools(inventory):
     keep = [{**s, "tools": [t for t in s["tools"] if t["tool"] in COMPACT_TOOLS and s["name"] in ("u1-workspace", "blender")]}
             for s in inventory]
     return openai_tools(keep)
+
+
+def _local_turn(endpoint, payload):
+    # Keep claim, inference and release on the same worker even if the HTTP client disconnects.
+    with gpu_session(endpoint):
+        return post_chat(endpoint, payload)
 
 
 async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript, use_tools, inventory, compact=False):
@@ -612,7 +690,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
     extra = tuning().get("llm", "system_extra")
     params = sampling(endpoint)
     for _ in range(turns):
-        history[0]["content"] = build_system(endpoint, inventory, store, job_id, query, compact)
+        history[0]["content"] = await asyncio.to_thread(build_system, endpoint, inventory, store, job_id, query, compact)
         if extra:
             history[0]["content"] += "\n\nExtra instructions from the user: " + extra
         if not use_tools:
@@ -629,7 +707,7 @@ async def _chat_turns(endpoint, store, job_id, query, history, tools, transcript
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         try:
-            data = post_chat(endpoint, payload)
+            data = await asyncio.to_thread(_local_turn, endpoint, payload)
         except Exception:
             if use_tools and not compact:
                 compact = True

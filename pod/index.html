@@ -6,6 +6,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 local skill</title>
+<link rel="stylesheet" href="/health.css">
 <style>
 /* ---- Reset, page chrome, and header controls. */
 /* [hidden] must beat display:flex and display:grid on the meter, pin box, workspaces and pipeline stages. */
@@ -206,6 +207,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
   <pre id="pipelineStatus" title="Pipeline status">Checking GPU pipeline…</pre>
 </div>
 <main>
+  <div class="studioHealth" id="health"></div>
   <!-- Agentic CAD workspace. showWorkspace() mounts the shared viewer, conversation log and files card into the data-slot nodes. -->
   <!-- ---- Agentic CAD workspace: Design, Adjust, Joints, Files beside the viewer slot. -->
   <div id="cadWorkspace" class="workspace">
@@ -333,6 +335,15 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
           <div data-stage="1">
             <h2>Describe your object</h2>
             <textarea id="pipePrompt" aria-label="Object description" placeholder="A small owl figurine with a flat base"></textarea>
+            <label for="imageProfile">Image profile</label>
+            <select id="imageProfile" disabled aria-describedby="profileHint">
+              <option value="auto">Auto · Host defaults</option>
+              <option value="fast">Fast · Klein 4B · 512 px</option>
+              <option value="balanced">Balanced · Klein 4B · 1024 px</option>
+              <option value="quality">Quality · Klein 9B · 1024 px · Non-commercial</option>
+              <option value="legacy">Legacy · Schnell · 1024 px</option>
+            </select>
+            <p id="profileHint" class="hint" role="status">Select a project to choose a profile.</p>
             <label for="draftCount">Draft count <span id="draftCountValue">3</span>
               <input id="draftCount" type="range" min="1" max="6" step="1" value="3">
             </label>
@@ -478,6 +489,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
   <div class="pair" style="margin-top:8px"><button type="button" id="settingsExport" class="quiet">Export</button><button type="button" id="settingsImport" class="quiet">Import</button></div>
   <input type="file" id="settingsFile" accept=".json,application/json" hidden>
 </div></dialog>
+<script src="/health.js"></script>
 <script src="/markup.js"></script>
 <script src="/joints.js"></script>
 <script src="/settings.js"></script>
@@ -488,6 +500,15 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
 // Viewer STLs: GET /download/{path}. Status: GET /api/status and /api/progress.
 // markup.js owns the canvas. joints.js owns pins and the Joints tab.
 // ---- Cached DOM nodes and persisted session state.
+const health = StudioHealth.create(document.getElementById('health'), () => {
+  refresh(true);
+  refreshProgress();
+});
+async function pollJSON(path, timeout=12000){
+  const reply = await fetch(path, {signal: AbortSignal.timeout(timeout), cache:'no-store'});
+  if(!reply.ok)throw Error(path.split('?')[0]+' returned HTTP '+reply.status);
+  return reply.json();
+}
 const inventory = document.getElementById('inventory');
 const reply = document.getElementById('reply');
 const pipelineOut = document.getElementById('pipelineOut');
@@ -709,6 +730,7 @@ function syncProjectPicks(id) {
 }
 // Set the current project id, persist it, and update the status line. Clears the legacy u1JobId key.
 function setProject(id, title) {
+  if (jobId !== (id || '')) { health.clear('Project job'); health.clear('Last request'); health.clear('Image profile'); lastProgress = null; }
   jobId = id || '';
   if (jobId) localStorage.setItem('u1ProjectId', jobId);
   else localStorage.removeItem('u1ProjectId');
@@ -720,9 +742,55 @@ function setProject(id, title) {
 // GET /api/projects returns {projects: [project_payload, ...]}. Each row includes pipeline, parts, review,
 // draft_images, draft_chosen, lora, recon_backend, draft_count, mesh_detail, mesh_file, design_request,
 // output_dir and conversation [{at, role, channel, text}].
+const profilePick = document.getElementById('imageProfile');
+let savingProfile = false, profileVersion = 0, installedProfiles;
+function profileHint() {
+  const profile = profilePick.value;
+  const parts = [];
+  if (profile === 'auto') parts.push('Uses the host model and resolution settings.');
+  else {
+    parts.push('Profile overrides resolution.');
+    if (profile === 'quality') parts.push('Klein 9B requires access under its non-commercial license.');
+    if (profile !== 'legacy') parts.push('Klein uses native edits. Clear any Schnell LoRA.');
+    if (installedProfiles && !installedProfiles.includes(profile))
+      parts.push('Weights missing on host. Run make setup-profile PROFILE=' + profile + '.');
+  }
+  document.getElementById('profileHint').textContent = !jobId ? 'Select a project to choose a profile.' :
+    savingProfile ? 'Saving profile…' : parts.join(' ');
+  profilePick.disabled = !jobId || savingProfile || agentBusy;
+}
+profilePick.onchange = async () => {
+  const project = jobId, profile = profilePick.value;
+  if (!project || savingProfile) return;
+  savingProfile = true;
+  profileVersion++;
+  profileHint();
+  try {
+    const response = await fetch('/api/projects/' + encodeURIComponent(project) + '/image-profile', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({image_profile:profile}),
+      signal:AbortSignal.timeout(10000)
+    });
+    const result = await response.json();
+    if (!response.ok || result.image_profile !== profile) throw new Error(result.error || 'Profile save failed');
+    if (project === jobId) {
+      currentProject.image_profile = profile;
+      health.clear('Image profile');
+    }
+  } catch (error) {
+    if (project === jobId) {
+      profilePick.value = currentProject.image_profile || 'auto';
+      health.update('Image profile','Error',error.message);
+    }
+  } finally {
+    savingProfile = false;
+    profileVersion++;
+    profileHint();
+    refresh();
+  }
+};
 async function refreshProjects() {
-  const response = await fetch('/api/projects');
-  const data = await response.json();
+  const version = profileVersion;
+  const data = await pollJSON('/api/projects');
   const projects = data.projects || [];
   const html = projectOptions(projects);
   projectPick.innerHTML = html;
@@ -731,6 +799,10 @@ async function refreshProjects() {
   else if (jobId && !projects.some(item => item.id === jobId)) setProject('', '');
   const current = projects.find(item => item.id === jobId);
   currentProject = current || {};
+  if (!savingProfile && version === profileVersion) {
+    profilePick.value = currentProject.image_profile || 'auto';
+    profileHint();
+  }
     // Saved pipeline on the project wins over localStorage so the workspace matches the server.
   if (current) {
     setProject(current.id, current.title);
@@ -989,8 +1061,7 @@ async function loadSelected() {
 // Auto-opens a new joint draft preview, else a newly arrived mesh, else keeps the current pick.
 // GET /api/models returns {files: [{path, bytes, url}, ...]}. Only path is used here.
 async function refreshModels() {
-  const response = await fetch('/api/models');
-  const data = await response.json();
+  const data = await pollJSON('/api/models');
   const current = modelPick.value;
   const dirs = [currentProject.output_dir, jobId && 'outputs/' + jobId].filter(Boolean).map(d => d + '/');
   // True when an STL path sits under this project's output directory.
@@ -1022,8 +1093,7 @@ async function refreshMarkup() {
     markupList.textContent = 'Select a project first so markup can be saved.';
     return;
   }
-  const response = await fetch('/api/markup?job_id=' + encodeURIComponent(jobId));
-  const data = await response.json();
+  const data = await pollJSON('/api/markup?job_id=' + encodeURIComponent(jobId));
   markupList.textContent = (data.items || []).map(item => `${item.tag}: ${item.note || 'tagged'} (${item.file})`).join('\n') || 'No markup yet.';
 }
 // STL picker change: reload the viewer. Does not POST.
@@ -1095,18 +1165,24 @@ document.getElementById('previewMarkup').addEventListener('click', async () => {
 // 5s poll. GET /api/status returns sandbox, model.selected {label, base_url, model}, mcp[], pipeline, image, gpu, prompts.
 // Then GET /api/outputs?job_id= returns {files:[{path, bytes, url}], zip, output_dir}.
 let refreshBusy = false;
-let refreshQueued = false;
-async function refresh() {
-  // /api/status starts every MCP server and can take several seconds. Overlapping
-  // polls stacked those probes and made Firefox look hung during step changes.
+let refreshQueued = false, forceQueued = false, refreshTimer, statusFailures = 0;
+async function refresh(force=false) {
+  clearTimeout(refreshTimer);
+  if(document.hidden)return;
+  // Coalesce updates during cold discovery or a slow network probe.
   if (refreshBusy) {
     refreshQueued = true;
+    if(force)forceQueued = true;
     return;
   }
   refreshBusy = true;
   try {
-  const response = await fetch('/api/status');
-  const data = await response.json();
+  if(force)health.update('Status poll','Checking','Refreshing services and MCP inventory');
+  const data = await pollJSON('/api/status'+(force?'?refresh=1':''),55000);
+  statusFailures=0;
+  health.snapshot(data,false,5000);
+  installedProfiles = data.image?.installed_profiles;
+  profileHint();
   const model = data.model.selected
     ? `${data.model.selected.label} ${data.model.selected.base_url} (${data.model.selected.model})`
     : 'No local model endpoint yet';
@@ -1160,8 +1236,10 @@ async function refresh() {
       inventory.textContent += '\n\n' + full.join('\n');
     }
   }
-  const listed = await fetch('/api/outputs' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
-  const files = await listed.json();
+  const requestedProject = jobId;
+  try {
+  const files = await pollJSON('/api/outputs' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
+  if (requestedProject !== jobId) return;
   const zip = document.getElementById('downloadZip');
   zip.href = files.zip || '#';
   document.getElementById('downloadHint').textContent = jobId
@@ -1171,13 +1249,22 @@ async function refresh() {
     `<a href="${item.url}" download title="${item.path}">${item.path.replace(/^outputs\/[^/]+\//, '')}</a> (${item.bytes > 1048576 ? (item.bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(item.bytes / 1024)) + ' KB'})`
   ).join('\n') || (jobId ? 'No files in this project yet.' : 'Select a project to see its downloads.');
   await refreshProjects();
-  refreshModels();
-  refreshMarkup();
+  await Promise.all([refreshModels(), refreshMarkup()]);
+  health.clear('Workspace');
+  } catch (err) {
+    health.update('Workspace','Error',err.message);
+  }
+  } catch (err) {
+    statusFailures++;
+    health.update('Status poll','Error',err.message+'. Service data may be out of date.',Math.min(30000,5000*2**statusFailures));
   } finally {
     refreshBusy = false;
     if (refreshQueued) {
-      refreshQueued = false;
-      refresh();
+      const next = forceQueued;
+      refreshQueued = forceQueued = false;
+      refresh(next);
+    } else if (!document.hidden) {
+      refreshTimer = setTimeout(refresh,Math.min(30000,5000*2**statusFailures));
     }
   }
 }
@@ -1270,13 +1357,11 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
     reply.textContent = 'This project is already working on a request. Wait for it to finish.';
     return;
   }
-  // Disable send buttons, show an indeterminate meter, poll GET /api/progress every 700 ms.
+  // Disable send buttons, show an indeterminate meter, poll GET /api/progress while active.
   setPipelineBusy(true);
   showWorkProgress({busy: true, indeterminate: true, percent: 4, message: 'Working with the agent…'});
-  const progressTimer = setInterval(refreshProgress, 700);
   try {
-    const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'cad'})});
-    const data = await response.json();
+    const data = await runRequest('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'cad'})});
     // If the backend echoed a job_id, persist it and reload markup for that id.
     if (data.job_id) {
       setProject(data.job_id, projectPick.selectedOptions[0] ? projectPick.selectedOptions[0].textContent : data.job_id);
@@ -1285,12 +1370,29 @@ document.getElementById('chat').addEventListener('submit', async (event) => {
     // Prefix Stage/Route when present. Fall back to error or the raw JSON if reply is empty.
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     refresh();
+  } catch (error) {
+    reply.textContent = error.message;
   } finally {
-    clearInterval(progressTimer);
     setPipelineBusy(false);
     refreshProgress();
   }
 });
+// A successful background poll must never erase a failed interactive request.
+async function runRequest(path, options) {
+  health.update('Last request','Busy','Waiting for the agent or pipeline');
+  try {
+    const response = await fetch(path, options);
+    const data = await response.json().catch(() => {
+      throw new Error('HTTP ' + response.status + ' · invalid server response');
+    });
+    if (!response.ok || data.error) throw new Error(data.error || data.detail || 'HTTP ' + response.status);
+    health.update('Last request','Ready',data.stage || 'Response received');
+    return data;
+  } catch (error) {
+    health.update('Last request','Error',error.message);
+    throw error;
+  }
+}
 // pipelineJobId: last pipeline service job. agentBusy: a chat or pipeline POST is in flight.
 // lastProgress: latest GET /api/progress payload, used to keep refresh() from overwriting busy status text.
 let pipelineJobId = '';
@@ -1300,6 +1402,8 @@ let lastProgress = null;
 // while showProjectDrafts uses meshReady, so the two checks can disagree until the next refresh.
 function setPipelineBusy(busy) {
   agentBusy = busy;
+  profileHint();
+  refreshProgress();
   document.getElementById('pipeDraft').disabled = busy;
   document.getElementById('simpleRedraft').disabled = busy;
   document.getElementById('fullRedraft').disabled = busy;
@@ -1322,15 +1426,37 @@ function showWorkProgress(data) {
 }
 // GET /api/progress for the current project. Failures keep a generic busy meter if agentBusy.
 // 1s poll. GET /api/progress?job_id=. Failures keep a generic meter if agentBusy.
+let progressTimer, progressPending = false, progressFailures = 0;
 async function refreshProgress() {
+  clearTimeout(progressTimer);
+  if (progressPending || document.hidden) return;
+  progressPending = true;
+  const project = jobId;
   try {
-    const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''));
+    const response = await fetch('/api/progress' + (jobId ? '?job_id=' + encodeURIComponent(jobId) : ''), {signal: AbortSignal.timeout(8000)});
+    if (!response.ok) throw new Error('Progress returned HTTP '+response.status);
     const data = await response.json();
+    progressFailures = 0;
+    if (project !== jobId) return;
     lastProgress = data;
+    const job = data.pipeline || {};
+    const failed = job.error || ['unknown','failed'].includes(job.state);
+    if (job.state) health.update('Project job',failed?'Error':job.state,
+      (job.action ? job.action+' · ' : '')+(job.error || data.message || job.state));
+    else health.clear('Project job');
+    health.update('Progress poll','Ready',data.message || 'Waiting', agentBusy || data.busy ? 1000 : 5000);
     showWorkProgress(data);
     if (data.busy && data.detail) pipelineStatus.textContent = data.detail;
-  } catch (_err) {
-    if (agentBusy) showWorkProgress({busy: true, indeterminate: true, message: 'Working…'});
+  } catch (err) {
+    if(project !== jobId)return;
+    progressFailures++;
+    health.update('Progress poll','Error',err.message+'. Job state unknown.',Math.min(30000,1000*2**progressFailures));
+    showWorkProgress({busy: agentBusy || lastProgress?.busy, indeterminate: true, message: 'Progress unavailable · retrying…'});
+  } finally {
+    progressPending = false;
+    const delay = progressFailures ? Math.min(30000, 1000 * 2 ** progressFailures)
+      : agentBusy || lastProgress?.busy ? 1000 : 5000;
+    if (!document.hidden) progressTimer = setTimeout(refreshProgress, project === jobId ? delay : 0);
   }
 }
 // If a pipeline job is waiting for review, show GET /api/pipeline/{id}/image.
@@ -1348,6 +1474,10 @@ function showPipelineReview(data) {
 // POST /api/chat on the pipeline channel, optionally with the selected draft image.
 // Used by pipeline form submit and Full redraft. POST /api/chat channel pipeline, image: selectedDraft.
 async function sendAgentTurn(prompt) {
+  if (savingProfile) {
+    pipelineOut.textContent = 'Wait for the image profile to finish saving.';
+    return {error:pipelineOut.textContent};
+  }
   if (!jobId) {
     pipelineOut.textContent = 'Create or select a project before sending a design request.';
     return {error: 'Create or select a project before sending a design request.'};
@@ -1361,10 +1491,8 @@ async function sendAgentTurn(prompt) {
   reply.textContent = 'Working with the agent…';
   pipelineOut.textContent = 'Working with the agent…';
   setStepStatus('working', 'Working: generating or revising the image…');
-  const progressTimer = setInterval(refreshProgress, 700);
   try {
-    const response = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'pipeline', image: selectedDraft})});
-    const data = await response.json();
+    const data = await runRequest('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'pipeline', image: selectedDraft})});
     if (data.job_id) setProject(data.job_id, projectPick.selectedOptions[0] ? projectPick.selectedOptions[0].textContent : data.job_id);
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
@@ -1378,7 +1506,6 @@ async function sendAgentTurn(prompt) {
     setStepStatus('failed', 'Failed: ' + message);
     return {error: message};
   } finally {
-    clearInterval(progressTimer);
     setPipelineBusy(false);
     refreshProgress();
   }
@@ -1392,6 +1519,10 @@ document.getElementById('pipeline').addEventListener('submit', async (event) => 
 // POST /api/projects/{id}/simple-redraft. Keeps Flux loaded; does not wake the chat model.
 // Simple redraft. POST .../simple-redraft body {feedback, image}. Keeps Flux loaded; Qwen stays asleep.
 async function sendSimpleRedraft() {
+  if (savingProfile) {
+    pipelineOut.textContent = 'Wait for the image profile to finish saving.';
+    return {error:pipelineOut.textContent};
+  }
   const feedback = document.getElementById('pipeFeedback').value.trim();
   if (!feedback) {
     pipelineOut.textContent = 'Write feedback before a simple redraft.';
@@ -1409,14 +1540,12 @@ async function sendSimpleRedraft() {
   showWorkProgress({busy: true, indeterminate: true, percent: 4, message: 'Simple Flux redraft…'});
   pipelineOut.textContent = 'Simple Flux redraft…';
   setStepStatus('working', 'Working: simple Flux redraft…');
-  const progressTimer = setInterval(refreshProgress, 700);
   try {
-    const response = await fetch('/api/projects/' + jobId + '/simple-redraft', {
+    const data = await runRequest('/api/projects/' + jobId + '/simple-redraft', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({feedback, image: selectedDraft}),
     });
-    const data = await response.json();
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
     if (data.error) setStepStatus('failed', 'Failed: ' + data.error);
@@ -1427,7 +1556,6 @@ async function sendSimpleRedraft() {
     pipelineOut.textContent = message;
     setStepStatus('failed', 'Failed: ' + message);
   } finally {
-    clearInterval(progressTimer);
     setPipelineBusy(false);
     refreshProgress();
   }
@@ -1474,14 +1602,12 @@ async function runPipelineStep(path, busyText, body) {
   showWorkProgress({busy: true, indeterminate: true, percent: 8, message: busyText});
   pipelineOut.textContent = busyText;
   setStepStatus('working', 'Working: ' + busyText);
-  const progressTimer = setInterval(refreshProgress, 700);
   try {
-    const response = await fetch('/api/projects/' + jobId + path, {
+    const data = await runRequest('/api/projects/' + jobId + path, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body),
     });
-    const data = await response.json();
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
     // Clear shownMesh and selectedFile so refreshModels() opens the newly written mesh or parts.
@@ -1497,7 +1623,6 @@ async function runPipelineStep(path, busyText, body) {
     pipelineOut.textContent = message;
     setStepStatus('failed', 'Failed: ' + message);
   } finally {
-    clearInterval(progressTimer);
     setPipelineBusy(false);
     refreshProgress();
   }
@@ -1632,7 +1757,10 @@ showStep(1);
 refreshLoras();
 refresh();
 refreshProgress();
-setInterval(refreshProgress, 1000);
-setInterval(refresh, 5000);
+document.addEventListener('visibilitychange', () => {
+  refreshProgress();
+  if (!document.hidden) refresh();
+});
+
 </script>
 </html>

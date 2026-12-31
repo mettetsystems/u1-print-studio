@@ -51,6 +51,20 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Tests(unittest.TestCase):
+    def test_project_image_profile(self):
+        from starlette.testclient import TestClient
+        import app
+        import artifacts
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, U1_ARTIFACT_DIR=tmp), patch("memory.open_store") as store:
+            store.return_value.get_job.return_value = {"id": "draft-test"}
+            client = TestClient(app.app)
+            url = "/api/projects/draft-test/image-profile"
+            self.assertEqual(client.post(url, json={"image_profile": "fast"}).status_code, 200)
+            self.assertEqual(client.post(url, json={"image_profile": "invalid"}).status_code, 422)
+            self.assertEqual(artifacts.load_state("draft-test")["image_profile"], "fast")
+            store.return_value.get_job.return_value = None
+            self.assertEqual(client.post(url, json={"image_profile": "quality"}).status_code, 404)
+
     def test_rejects_remote_endpoints(self):
         """Protects local_host rejecting example.com and normalize_base
         refusing https://api.openai.com/v1.
@@ -80,6 +94,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(hit["model"], "local-test")
         finally:
             server.shutdown()
+            server.server_close()
 
     def test_skill_and_mcp_manifest(self):
         """Protects on-disk skill, MCP names, Containerfile, install/run/
@@ -116,7 +131,7 @@ class Tests(unittest.TestCase):
         self.assertIn("image_service.py", stop)
         self.assertIn("gpu_coord.py", stop)
         self.assertIn("8081", stop)
-        self.assertIn("Interrupted by service shutdown", stop)
+        self.assertIn("Interrupted by service shutdown", (ROOT / "pipeline_service.py").read_text())
         self.assertIn("stop.sh", run)
         self.assertIn("setsid", run)
         self.assertTrue((ROOT / "u1_dev.py").is_file())
@@ -199,8 +214,30 @@ class Tests(unittest.TestCase):
         self.assertIn("/api/progress", app)
         self.assertIn("callback_on_step_end", (ROOT / "image_service.py").read_text(encoding="utf-8"))
         self.assertIn("live_progress", (ROOT / "image_service.py").read_text(encoding="utf-8"))
-        self.assertIn("setInterval(refreshProgress, 1000)", html)
+        self.assertIn("setTimeout(refreshProgress,", html)
+        self.assertNotIn("setInterval(refreshProgress", html)
         self.assertIn("data.detail", html)
+
+    def test_progress_keeps_job_failure_and_lost_connection_distinct(self):
+        import asyncio
+        import app
+
+        async def run():
+            with patch.object(app, "_gpu", app.Snapshot(2)), patch.object(app, "_image", app.Snapshot(1)), \
+                    patch.object(app, "image_status", return_value={"service": True, "busy": False}), \
+                    patch.object(app, "gpu_status", return_value={"service": True}), \
+                    patch("artifacts.load_state", return_value={"pipeline_id": "test"}), \
+                    patch.object(app, "pipeline_request") as job:
+                job.return_value = ({"state": "failed", "error": "mesh failed", "action": "approve"}, 200)
+                failed = await app.work_progress("test")
+                self.assertEqual(failed["pipeline"]["error"], "mesh failed")
+                self.assertEqual(failed["message"], "Job failed")
+                job.side_effect = TimeoutError("No response")
+                unknown = await app.work_progress("test")
+                self.assertEqual(unknown["pipeline"]["state"], "unknown")
+                self.assertIn("No response", unknown["pipeline"]["error"])
+                self.assertNotEqual(unknown["message"], "Idle")
+        asyncio.run(run())
 
     def test_inspect_and_adjust_stl(self):
         """Protects inspect_file dimensions of a 10x20x30 box and

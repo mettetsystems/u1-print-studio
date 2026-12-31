@@ -37,9 +37,9 @@ def list_gpus():
     try:
         raw = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=index,name,uuid,memory.total", "--format=csv,noheader"],
-            text=True,
+            text=True, timeout=3,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.SubprocessError):
         return []
     gpus = []
     for line in raw.splitlines():
@@ -47,7 +47,10 @@ def list_gpus():
         if len(parts) < 4:
             continue
         # csv field looks like "32607 MiB"; take the integer prefix.
-        memory = int(parts[3].split()[0])
+        try:
+            memory = int(parts[3].split()[0])
+        except (IndexError, ValueError):
+            continue
         gpus.append({"index": parts[0], "name": parts[1], "uuid": parts[2], "memory_mb": memory})
     return gpus
 

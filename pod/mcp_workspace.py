@@ -35,7 +35,7 @@ def _run(args, cwd=None):
     """
     # Default cwd is ROOT so helper scripts resolve project-relative files.
     # capture_output keeps child stdout/stderr out of the MCP stdio stream.
-    result = subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True)
+    result = subprocess.run(args, cwd=cwd or ROOT, timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True)
     # Non-zero exit raises RuntimeError using the last 2000 characters of stderr,
     # else stdout, else the fallback "command failed".
     if result.returncode:
@@ -344,7 +344,7 @@ def inventory() -> dict:
     """Report installed local binaries and project folders."""
     tools = {}
     for name in ("blender", "freecadcmd", "FreeCADCmd", "orca-slicer", "llama-server"):
-        found = subprocess.run(["bash", "-lc", f"command -v {name}"], capture_output=True, text=True)
+        found = subprocess.run(["bash", "-lc", f"command -v {name}"], timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True)
         tools[name] = found.stdout.strip() or None
     return {
         "root": str(ROOT),

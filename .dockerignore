@@ -16,3 +16,7 @@ outputs/*
 pod/runtime.json
 pod/pod.generated.yaml
 offline/*.zip
+data/*
+!data/.gitkeep
+.u1-frontier.json
+pod/sandbox.json

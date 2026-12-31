@@ -216,7 +216,7 @@ def find_gguf(limit=12):
     """
     roots = [
         ROOT / "models",
-        Path(os.environ.get("U1_MODELS_DIR", "")),
+        Path(os.environ["U1_MODELS_DIR"]) if os.getenv("U1_MODELS_DIR") else None,
         Path.home() / ".cache/llama.cpp",
         Path.home() / "models",
     ]

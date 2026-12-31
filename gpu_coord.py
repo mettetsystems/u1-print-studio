@@ -31,6 +31,8 @@ import os
 import signal
 import subprocess
 import threading
+import secrets
+import logging
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -513,24 +515,14 @@ def wake_qwen():
 
 
 def unload_flux():
-    """Ask the image endpoint to drop Flux without requiring a GPU release.
-
-    Inputs: none.
-    Outputs: image_status() after the attempt.
-    Side effects: up to 20 tries of POST /offload, then /unload hold=true.
-    Failures are retried; the last image_status is still returned.
-    """
-    for _ in range(20):
-        try:
-            http_json(IMAGE + "/offload", {}, timeout=60)
-            break
-        except Exception:
-            try:
-                http_json(IMAGE + "/unload", {"hold": True}, timeout=60)
-                break
-            except Exception:
-                time.sleep(0.25)
-    return image_status()
+    """Offload resident weights once. Refuse a handoff if offload fails."""
+    image = image_status()
+    if not image.get("loaded"):
+        return image
+    result = http_json(IMAGE + "/offload", {}, timeout=60)
+    if result.get("loaded"):
+        raise RuntimeError("Flux still owns GPU memory")
+    return result
 
 
 def _switch(role):
@@ -574,7 +566,21 @@ def _acquire_file_lock():
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o644)
     import fcntl
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    from stage_runtime import check_cancel
+    try:
+        deadline = time.monotonic() + float(os.getenv("U1_GPU_LOCK_TIMEOUT", "120"))
+        while True:
+            check_cancel()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("GPU is busy. Retry when the active stage finishes.")
+                time.sleep(.2)
+    except BaseException:
+        os.close(fd)
+        raise
     _LOCK_FD = fd
     return fd
 
@@ -625,7 +631,7 @@ def claim(role):
         return report
 
 
-def release(restore="qwen"):
+def release(restore="qwen", *, already_offloaded=False):
     """Drop one claim depth; on the last release, optionally restore a role.
 
     Inputs: restore role, default "qwen". Empty restore skips _switch.
@@ -640,7 +646,16 @@ def release(restore="qwen"):
             return status()
         try:
             if restore and _DEPTH:
-                _switch(restore)
+                if already_offloaded and restore == "qwen":
+                    # A hosted chat endpoint has no local process to restore.
+                    base = model_url()
+                    if LLAMA_META.is_file() or _reachable(base + "/health") or _reachable(base + "/v1/models"):
+                        wake_qwen()
+                        _write_state(owner="qwen")
+                    else:
+                        _write_state(owner="idle")
+                else:
+                    _switch(restore)
         finally:
             held = _DEPTH
             _DEPTH = 0
@@ -656,42 +671,74 @@ def release(restore="qwen"):
 # restoring so the flock is not left held.
 @contextmanager
 def occupy(role, restore="qwen"):
-    claim(role)
+    report = claim(role)
     try:
-        yield status()
+        yield report
     finally:
         try:
             release(restore=restore if role != "qwen" else "")
         except Exception:
-            release(restore="")
+            logging.exception("Failed to restore GPU after %s", role)
 
 
-# Existing runtime docstring must stay exactly as written.
-# remote_occupy talks to the HTTP coordinator. Claim failure is swallowed
-# so the pod can still run if the coordinator is down; release is skipped
-# in that case.
+# Each HTTP client owns one renewable claim. A disconnected pod cannot
+# leave the process-wide file lock held forever.
+_leases = {}
+LEASE_SECONDS = 120
+
+
+def lease_action(path, payload):
+    with _THREAD:
+        if path == "/claim":
+            report = claim(payload.get("role") or "qwen")
+            token = secrets.token_hex(24)
+            _leases[token] = time.monotonic() + LEASE_SECONDS
+            return dict(report, token=token)
+        token = payload.get("token")
+        if token not in _leases:
+            raise ValueError("Unknown GPU claim")
+        if path == "/renew":
+            _leases[token] = time.monotonic() + LEASE_SECONDS
+            return {"ok": True}
+        del _leases[token]
+        return release(restore=payload.get("restore", "qwen"))
+
+
+def reap_leases():
+    while True:
+        time.sleep(5)
+        with _THREAD:
+            for token, expiry in list(_leases.items()):
+                if expiry <= time.monotonic():
+                    del _leases[token]
+                    try:
+                        release(restore="")
+                    except Exception:
+                        logging.exception("Expired GPU claim cleanup failed")
+
+
 @contextmanager
 def remote_occupy(role, restore="qwen"):
-    """Claim the GPU through the loopback coordinator. Used by the pod."""
+    """Require a successful coordinator claim before local inference."""
     base = os.environ.get("U1_GPU_URL", f"http://127.0.0.1:{PORT}")
-    claimed = False
+    response = http_json(base + "/claim", {"role": role}, timeout=WAKE_WAIT + SLEEP_WAIT + 180)
+    token = response["token"]
+    done = threading.Event()
+
+    def renew():
+        while not done.wait(LEASE_SECONDS / 3):
+            try:
+                http_json(base + "/renew", {"token": token})
+            except Exception:
+                logging.exception("GPU lease renewal failed")
+
     try:
-        http_json(base + "/claim", {"role": role}, timeout=WAKE_WAIT + SLEEP_WAIT + 30)
-        claimed = True
-    except Exception:
-        claimed = False
-    try:
+        threading.Thread(target=renew, daemon=True).start()
         yield
     finally:
-        if claimed:
-            try:
-                http_json(
-                    base + "/release",
-                    {"restore": restore if role != "qwen" else ""},
-                    timeout=WAKE_WAIT + 30,
-                )
-            except Exception:
-                pass
+        done.set()
+        http_json(base + "/release", {"token": token, "restore": restore if role != "qwen" else ""},
+                  timeout=WAKE_WAIT + 30)
 
 
 # ---------------------------------------------------------------------------
@@ -729,11 +776,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         try:
-            if path == "/claim":
-                self._send(claim(payload.get("role") or "qwen"))
-                return
-            if path == "/release":
-                self._send(release(restore=payload.get("restore", "qwen")))
+            if path in {"/claim", "/release", "/renew"}:
+                self._send(lease_action(path, payload))
                 return
             if path == "/sleep-qwen":
                 self._send(sleep_qwen())
@@ -752,6 +796,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=reap_leases, daemon=True).start()
     pid = _find_llama_pid()
     if pid:
         _save_llama_meta(pid)

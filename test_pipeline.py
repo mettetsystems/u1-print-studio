@@ -201,7 +201,8 @@ class Tests(unittest.TestCase):
             transformer = FakeModule()
 
         try:
-            image_service.ensure_bf16(FakePipe())
+            with patch.dict("sys.modules", torch=__import__("types").SimpleNamespace(bfloat16="bfloat16")):
+                image_service.ensure_bf16(FakePipe())
             raise AssertionError("kept float32 Flux weights")
         except RuntimeError as exc:
             self.assertIn("cast to", str(exc))

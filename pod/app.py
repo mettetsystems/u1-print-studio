@@ -29,7 +29,7 @@ from starlette.routing import Route
 from starlette.datastructures import UploadFile
 import uvicorn
 
-from agent import list_mcp_tools, skill_text
+from agent import Snapshot, mcp_checked, list_mcp_tools, skill_text
 from graph import run_job
 from discover import discover, save
 from files import UPLOAD_LIMIT, list_downloads, list_inputs, safe_download, safe_upload_name
@@ -114,30 +114,46 @@ async def markup_script(_request):
 # Status, progress and dependent-service probes
 # ---------------------------------------------------------------------------
 
-async def status(_request):
-    """GET /api/status — dashboard snapshot for the studio header.
+_discovery = Snapshot(60)
+_gpu = Snapshot(2)
+_image = Snapshot(1)
+_pipeline = Snapshot(5)
 
-    Side effects: discover() plus save() of the endpoint report, and a live
-    MCP inventory (starts each MCP server). Response JSON keys: offline,
-    sandbox, root, skill, model (discover report), mcp (name/ok/tools/error),
-    pipeline, image, gpu, prompts, inputs.
-    """
+
+def discover_and_save():
     report = discover()
     save(report)
-    inventory = await list_mcp_tools()
+    return report
+
+
+async def status(_request):
+    """Build a dashboard snapshot without blocking chat or progress requests."""
+    force = _request.query_params.get("refresh") == "1"
+    if force:
+        for snapshot in (_discovery, _pipeline, _image, _gpu):
+            snapshot.until = 0
+    report, inventory, pipeline, image, gpu, inputs = await asyncio.gather(
+        _discovery.get(lambda: asyncio.to_thread(discover_and_save)),
+        list_mcp_tools(force=force),
+        _pipeline.get(lambda: asyncio.to_thread(pipeline_status)),
+        _image.get(lambda: asyncio.to_thread(image_status)),
+        _gpu.get(lambda: asyncio.to_thread(gpu_status)),
+        asyncio.to_thread(list_inputs),
+    )
     return JSONResponse({
         "offline": report.get("offline", True),
         "sandbox": sandbox_status(),
         "root": str(ROOT),
         "skill": "u1-design-local",
         "model": report,
-        "mcp": [{"name": item["name"], "ok": item["ok"], "tools": [t["tool"] for t in item["tools"]],
-                 "error": item.get("error")} for item in inventory],
-        "pipeline": pipeline_status(),
-        "image": image_status(),
-        "gpu": gpu_status(),
+        "checked": {"model": _discovery.checked, "mcp": mcp_checked(), "pipeline": _pipeline.checked,
+                    "image": _image.checked, "gpu": _gpu.checked},
+        "mcp": [{**item, "tools": [t["tool"] for t in item["tools"]]} for item in inventory],
+        "pipeline": pipeline,
+        "image": image,
+        "gpu": gpu,
         "prompts": prompt_catalog(),
-        "inputs": list_inputs(),
+        "inputs": inputs,
     })
 
 
@@ -159,7 +175,7 @@ def image_status():
         return {"service": False, "error": str(exc)[:200]}
 
 
-def work_progress(job_id=""):
+async def work_progress(job_id=""):
     """Build the progress-bar payload from image, GPU, pipeline and turn lock.
 
     If job_id is set, looks up artifacts.pipeline_id and polls that pipeline
@@ -168,8 +184,10 @@ def work_progress(job_id=""):
     running/reconstructing 70, crafting 85. indeterminate is True while
     busy and percent < 12. Idle resets percent to 0 and message to Idle.
     """
-    image = image_status()
-    gpu = gpu_status()
+    image, gpu = await asyncio.gather(
+        _image.get(lambda: asyncio.to_thread(image_status)),
+        _gpu.get(lambda: asyncio.to_thread(gpu_status)),
+    )
     pipeline = {}
     stage = ""
     if job_id:
@@ -177,13 +195,14 @@ def work_progress(job_id=""):
             from artifacts import load_state
             key = (load_state(job_id) or {}).get("pipeline_id") or ""
             if key:
-                data, _code = pipeline_request(f"/jobs/{key}", timeout=2)
+                data, _code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}", timeout=2)
                 if isinstance(data, dict):
                     pipeline = data
                     stage = str(data.get("state") or "")
-        except Exception:
-            pipeline = {}
-    image_progress = image.get("progress") or {}
+        except Exception as exc:
+            pipeline = {"error": str(exc)[:400]}
+            stage = "unknown"
+    image_progress = (image.get("progress") or {}) if image.get("busy") else {}
     turn_busy = bool(job_id and turn_lock(job_id).locked())
     if image.get("busy") and stage not in {"queued", "drafting", "running", "reconstructing", "crafting"}:
         stage = "drafting"
@@ -215,7 +234,9 @@ def work_progress(job_id=""):
         message = f"{message} · {elapsed}s"
     if not busy:
         percent = 0
-        message = "Idle"
+        message = {"failed": "Job failed", "cancelled": "Job cancelled", "unknown": "Job status unavailable",
+                   "awaiting_approval": "Waiting for draft approval", "awaiting_mesh": "Waiting for mesh review",
+                   "done": "Job complete"}.get(stage, "Idle")
         owner = owner or "idle"
     detail = "\n".join([
         message or ("Working" if busy else "Idle"),
@@ -232,14 +253,15 @@ def work_progress(job_id=""):
         "stage": stage,
         "image": image_progress,
         "gpu": {"owner": owner, "service": bool(gpu.get("service"))},
-        "pipeline": {"id": pipeline.get("id") or "", "state": stage},
+        "pipeline": {"id": pipeline.get("id") or "", "state": pipeline.get("state") or stage,
+                     "error": pipeline.get("error") or "", "action": pipeline.get("action") or ""},
     }
 
 
 async def progress(request: Request):
     """GET /api/progress?job_id= — JSON from work_progress for the 1s UI poll."""
     job_id = str(request.query_params.get("job_id") or "").strip()
-    return JSONResponse(work_progress(job_id))
+    return JSONResponse(await work_progress(job_id))
 
 
 def gpu_status():
@@ -256,7 +278,8 @@ def gpu_status():
 def prompt_catalog():
     """Load prompts.catalog() from the repo root for status and /api/prompts."""
     import sys
-    sys.path.insert(0, str(ROOT))
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     from prompts import catalog
     return catalog()
 
@@ -314,6 +337,7 @@ def project_payload(job):
     from artifacts import design_request_allowed
     item["design_request"] = design_request_allowed(job["id"])
     item["recon_backend"] = "triposr"
+    item["image_profile"] = state.get("image_profile", "auto")
     item["draft_count"] = state.get("draft_count") if state.get("draft_count") is not None else 3
     item["mesh_detail"] = state.get("mesh_detail") if state.get("mesh_detail") is not None else 384
     item["mesh_file"] = state.get("mesh_file") or ""
@@ -373,6 +397,25 @@ async def projects_mesh_detail(request: Request):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 422)
     return JSONResponse(project_payload(store.get_job(job_id)))
+
+
+async def projects_image_profile(request: Request):
+    from artifacts import save_state
+    from image_profiles import resolve
+    from memory import open_store
+    job_id = request.path_params["id"]
+    store = open_store()
+    if not store.get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    profile = (await request.json()).get("image_profile")
+    try:
+        resolve(profile)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 422)
+    if turn_lock(job_id).locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    save_state(job_id, image_profile=profile)
+    return JSONResponse({"image_profile": profile})
 
 
 async def projects_draft_count(request: Request):
@@ -443,7 +486,7 @@ async def loras_index(_request):
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from lora import list_loras
-    report = image_status()
+    report = await asyncio.to_thread(image_status)
     items = report.get("loras") if isinstance(report, dict) else None
     return JSONResponse({"loras": items if items is not None else list_loras()})
 
@@ -649,20 +692,20 @@ async def complete(request: Request):
         return JSONResponse(result)
 
 
-async def wait_for_pipeline_job(key, wanted, timeout=1200):
+async def wait_for_pipeline_job(key, wanted, timeout=2100):
     """Poll pipeline GET /jobs/{key} every second until state is wanted or failed.
 
-    Default timeout 1200s. Returns the report dict. Raises RuntimeError
+    Default timeout 2100s. Returns the report dict. Raises RuntimeError
     "Flux redraft timed out" even when the caller was reconstructing or
     crafting, because the message is shared.
     """
     deadline = asyncio.get_running_loop().time() + timeout
     report = {}
     while asyncio.get_running_loop().time() < deadline:
-        data, _code = pipeline_request(f"/jobs/{key}", timeout=8)
+        data, _code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}", timeout=8)
         report = data if isinstance(data, dict) else {}
         state = str(report.get("state") or "")
-        if state in wanted or state == "failed":
+        if state in wanted or state in {"failed", "cancelled"}:
             return report
         await asyncio.sleep(1)
     raise RuntimeError("Flux redraft timed out")
@@ -712,6 +755,7 @@ async def projects_simple_redraft(request: Request):
         append_conversation(job_id, "user", "Simple redraft: " + feedback, channel="pipeline")
         append_feedback(job_id, feedback)
         redraft = {
+            "image_profile": state.get("image_profile", "auto"),
             "brief": prompt,
             "prompt": prompt,
             "feedback": feedback,
@@ -729,7 +773,7 @@ async def projects_simple_redraft(request: Request):
         try:
             from artifacts import save_state
             save_state(job_id, pipeline_id=key, review="drafting")
-            pipeline_request(f"/jobs/{key}/redraft", redraft, timeout=15)
+            await asyncio.to_thread(pipeline_request, f"/jobs/{key}/redraft", redraft, timeout=15)
             report = await wait_for_pipeline_job(key, {"awaiting_approval"})
             if report.get("state") != "awaiting_approval":
                 raise RuntimeError(report.get("error") or "Simple Flux redraft failed")
@@ -814,7 +858,7 @@ async def projects_reconstruct(request: Request):
                 state = load_state(job_id)
             spec = pipeline_form(payload, {**state, "job_id": job_id, "project_name": (open_store().get_job(job_id) or {}).get("title") or ""})
             spec["image"] = state.get("draft_image")
-            pipeline_request(f"/jobs/{key}/approve", spec, timeout=15)
+            await asyncio.to_thread(pipeline_request, f"/jobs/{key}/approve", spec, timeout=15)
             report = await wait_for_pipeline_job(key, {"awaiting_mesh"})
             if report.get("state") != "awaiting_mesh":
                 raise RuntimeError(report.get("error") or "3D reconstruction failed")
@@ -871,7 +915,7 @@ async def projects_parts(request: Request):
                 set_mesh_detail(job_id, payload.get("resolution"))
                 state = load_state(job_id)
             spec = pipeline_form(payload, {**state, "job_id": job_id, "project_name": (open_store().get_job(job_id) or {}).get("title") or ""})
-            pipeline_request(f"/jobs/{key}/parts", spec, timeout=15)
+            await asyncio.to_thread(pipeline_request, f"/jobs/{key}/parts", spec, timeout=15)
             report = await wait_for_pipeline_job(key, {"done"})
             if report.get("state") != "done":
                 raise RuntimeError(report.get("error") or "PartCrafter failed")
@@ -921,7 +965,7 @@ async def start_pipeline(request: Request):
     """
     payload = await request.json()
     try:
-        data, code = pipeline_request("/jobs", payload, timeout=15)
+        data, code = await asyncio.to_thread(pipeline_request, "/jobs", payload, timeout=15)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     return JSONResponse(data, code)
@@ -933,7 +977,7 @@ async def pipeline_action(request: Request):
     action = request.path_params["action"]
     payload = await request.json()
     try:
-        data, code = pipeline_request(f"/jobs/{key}/{action}", payload, timeout=15)
+        data, code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}/{action}", payload, timeout=15)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     return JSONResponse(data, code)
@@ -943,7 +987,7 @@ async def pipeline_job(request: Request):
     """GET /api/pipeline/{id} — proxy GET /jobs/{id}."""
     key = request.path_params["id"]
     try:
-        data, code = pipeline_request(f"/jobs/{key}", timeout=15)
+        data, code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}", timeout=15)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     return JSONResponse(data, code)
@@ -962,7 +1006,7 @@ async def outputs_index(request: Request):
     job_id = str(request.query_params.get("job_id") or "").strip()
     if job_id and not open_store().get_job(job_id):
         return JSONResponse({"error": "Unknown project"}, 404)
-    files = list_downloads(job_id) if job_id else []
+    files = await asyncio.to_thread(list_downloads, job_id) if job_id else []
     zip_url = f"/download.zip?job_id={job_id}" if job_id else ""
     from artifacts import load_state
     output_dir = ((load_state(job_id) or {}).get("output_dir") if job_id else "") or (f"outputs/{job_id}" if job_id else "")
@@ -983,7 +1027,7 @@ async def download_file(request: Request):
     return FileResponse(target, filename=target.name, headers={"Cache-Control": "no-store"})
 
 
-async def download_zip(request: Request):
+def download_zip(request: Request):
     """GET /download.zip?job_id= — zip of list_downloads for that project.
 
     Requires a selected existing project. Archive names use the stored
@@ -1041,7 +1085,7 @@ async def upload_stl(request: Request):
         import sys
         sys.path.insert(0, str(ROOT))
         from inspect_stl import inspect_file
-        report = inspect_file(dest)
+        report = await asyncio.to_thread(inspect_file, dest)
         report["path"] = str(dest.relative_to(ROOT))
     except Exception as exc:
         report = {"path": str(dest.relative_to(ROOT)), "error": str(exc)[:400]}
@@ -1065,7 +1109,7 @@ async def inspect_uploaded(request: Request):
     import sys
     sys.path.insert(0, str(ROOT))
     from inspect_stl import inspect_file
-    report = inspect_file(target)
+    report = await asyncio.to_thread(inspect_file, target)
     report["path"] = str(target.relative_to(ROOT))
     return JSONResponse(report)
 
@@ -1075,8 +1119,8 @@ async def inspect_uploaded(request: Request):
 # ---------------------------------------------------------------------------
 
 async def models_index(_request):
-    """GET /api/models — {"files": list_models()} of real STL files."""
-    return JSONResponse({"files": list_models()})
+    """GET /api/models — {"files": await asyncio.to_thread(list_models)} of real STL files."""
+    return JSONResponse({"files": await asyncio.to_thread(list_models)})
 
 
 async def markup_index(request: Request):
@@ -1125,7 +1169,7 @@ async def pipeline_image(request: Request):
     """GET /api/pipeline/{id}/image — proxy the draft PNG or JSON error."""
     key = request.path_params["id"]
     try:
-        data, code = pipeline_request(f"/jobs/{key}/image", timeout=15)
+        data, code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}/image", timeout=15)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:800]}, 503)
     if isinstance(data, (bytes, bytearray)):
@@ -1300,6 +1344,8 @@ async def settings_save(request: Request):
 
 
 app = Starlette(routes=[
+    Route("/health.js", lambda _r: FileResponse(HERE / "health.js", media_type="text/javascript")),
+    Route("/health.css", lambda _r: FileResponse(HERE / "health.css", media_type="text/css")),
     Route("/settings.js", lambda _r: Response((HERE / "settings.js").read_text(encoding="utf-8"), media_type="application/javascript", headers={"Cache-Control": "no-store"})),
     Route("/api/settings", settings_index),
     Route("/api/settings", settings_save, methods=["POST"]),
@@ -1325,6 +1371,7 @@ app = Starlette(routes=[
     Route("/api/projects/{id}", projects_rename, methods=["POST"]),
     Route("/api/projects/{id}/pipeline", projects_pipeline, methods=["POST"]),
     Route("/api/projects/{id}/recon", projects_recon, methods=["POST"]),
+    Route("/api/projects/{id}/image-profile", projects_image_profile, methods=["POST"]),
     Route("/api/projects/{id}/draft-count", projects_draft_count, methods=["POST"]),
     Route("/api/projects/{id}/mesh-detail", projects_mesh_detail, methods=["POST"]),
     Route("/api/projects/{id}/handoff", projects_handoff, methods=["POST"]),

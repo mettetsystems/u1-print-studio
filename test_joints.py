@@ -277,7 +277,7 @@ class AgentSettings(unittest.TestCase):
             return {"choices": [{"message": {"tool_calls": [{"id": "1", "function": {"name": "memory_read", "arguments": "{}"}}]}}]}
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"U1_SETTINGS": tmp + "/s.json"}), \
-                patch.object(agent, "post_chat", fake), patch.object(agent, "build_system", return_value="sys"):
+                patch.object(agent, "gpu_session"), patch.object(agent, "post_chat", fake), patch.object(agent, "build_system", return_value="sys"):
             gen_settings.save({"llm": {"max_turns": 3, "temperature": 0.7, "system_extra": "Be terse."}})
             store = MemoryStore(Path(tmp) / "m.sqlite")
             job = store.create_job("t")

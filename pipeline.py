@@ -24,6 +24,7 @@ LD_LIBRARY_PATH so torchmcubes can find CUDA libraries.
 import argparse
 import json
 import subprocess
+from stage_runtime import run_stage
 import sys
 import tempfile
 from pathlib import Path
@@ -103,7 +104,7 @@ def generate(filename: str, longest_mm: float = 100, resolution: int = 256) -> d
     if (Path(cuda_home) / "lib").is_dir():
         env["LD_LIBRARY_PATH"] = str(Path(cuda_home) / "lib") + ":" + env.get("LD_LIBRARY_PATH", "")
     with (folder / "run.log").open("w") as log:
-        result = subprocess.run([
+        result = run_stage("recon", [
             sys.executable, "run.py", str(photo), "--device", "cuda:0",
             "--pretrained-model-name-or-path", str(ROOT / "models/TripoSR"),
             "--mc-resolution", str(resolution), "--output-dir", str(folder)
