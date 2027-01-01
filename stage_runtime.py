@@ -12,6 +12,12 @@ def check_cancel():
     event = cancel_event.get()
     if event and event.is_set():
         raise InterruptedError("Cancelled by user")
+    try:
+        from gpu_coord import lease_lost
+        if lease_lost():
+            raise RuntimeError("GPU claim expired")
+    except ImportError:
+        pass
 
 
 def timeout_for(stage):

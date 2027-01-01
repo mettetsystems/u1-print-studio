@@ -667,8 +667,8 @@ def release(restore="qwen", *, already_offloaded=False):
 
 # Decorated: keep any docstring untouched; notes live in comments above.
 # occupy claims role for the with-block and restores qwen unless the
-# claimed role was already qwen. If restore fails, it releases without
-# restoring so the flock is not left held.
+# claimed role was already qwen. release() still drops the flock if
+# restore fails; the caller then sees that restore error.
 @contextmanager
 def occupy(role, restore="qwen"):
     report = claim(role)
@@ -679,12 +679,19 @@ def occupy(role, restore="qwen"):
             release(restore=restore if role != "qwen" else "")
         except Exception:
             logging.exception("Failed to restore GPU after %s", role)
+            raise
 
 
 # Each HTTP client owns one renewable claim. A disconnected pod cannot
 # leave the process-wide file lock held forever.
 _leases = {}
 LEASE_SECONDS = 120
+_LEASE_LOST = threading.Event()
+
+
+def lease_lost():
+    """True when a remote claim stopped renewing and the coordinator may have released it."""
+    return _LEASE_LOST.is_set()
 
 
 def lease_action(path, payload):
@@ -717,6 +724,20 @@ def reap_leases():
                         logging.exception("Expired GPU claim cleanup failed")
 
 
+def _renew_lease(base, token):
+    """POST /renew and surface the coordinator error body on failure."""
+    from urllib.error import HTTPError
+    try:
+        return http_json(base + "/renew", {"token": token}, timeout=8)
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("error") or detail
+        except json.JSONDecodeError:
+            pass
+        raise RuntimeError(detail or f"GPU renew failed with HTTP {exc.code}") from exc
+
+
 @contextmanager
 def remote_occupy(role, restore="qwen"):
     """Require a successful coordinator claim before local inference."""
@@ -724,21 +745,42 @@ def remote_occupy(role, restore="qwen"):
     response = http_json(base + "/claim", {"role": role}, timeout=WAKE_WAIT + SLEEP_WAIT + 180)
     token = response["token"]
     done = threading.Event()
+    _LEASE_LOST.clear()
 
     def renew():
-        while not done.wait(LEASE_SECONDS / 3):
+        ok_wait = max(0.05, min(10.0, LEASE_SECONDS / 3))
+        fail_wait = max(0.05, min(1.0, LEASE_SECONDS / 6))
+        fail_limit = max(0.15, min(30.0, LEASE_SECONDS / 2))
+        wait = ok_wait
+        failed_since = None
+        while not done.wait(wait):
             try:
-                http_json(base + "/renew", {"token": token})
-            except Exception:
-                logging.exception("GPU lease renewal failed")
+                _renew_lease(base, token)
+                failed_since = None
+                wait = ok_wait
+            except Exception as exc:
+                logging.warning("GPU lease renewal failed: %s", exc)
+                wait = fail_wait
+                if failed_since is None:
+                    failed_since = time.monotonic()
+                unknown = "Unknown GPU claim" in str(exc)
+                if unknown or time.monotonic() - failed_since >= fail_limit:
+                    _LEASE_LOST.set()
+                    return
 
     try:
         threading.Thread(target=renew, daemon=True).start()
         yield
+        if _LEASE_LOST.is_set():
+            raise RuntimeError("GPU claim expired")
     finally:
         done.set()
-        http_json(base + "/release", {"token": token, "restore": restore if role != "qwen" else ""},
-                  timeout=WAKE_WAIT + 30)
+        try:
+            http_json(base + "/release", {"token": token, "restore": restore if role != "qwen" else ""},
+                      timeout=WAKE_WAIT + 30)
+        except Exception:
+            logging.exception("GPU lease release failed")
+        _LEASE_LOST.clear()
 
 
 # ---------------------------------------------------------------------------

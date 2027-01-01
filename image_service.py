@@ -65,6 +65,7 @@ STATE = {
     "lora": "",
     "lora_scale": 1.0,
     "steps": 0,
+    "cancel": False,
 }
 PROGRESS = {
     "phase": "idle",
@@ -167,6 +168,8 @@ def on_flux_step(pipe, step, timestep, callback_kwargs):
     Outputs: callback_kwargs unchanged, as Diffusers requires.
     Side effects: set_progress("generating", ...).
     """
+    if STATE.get("cancel"):
+        raise InterruptedError("Cancelled by user")
     total = int(STATE.get("steps") or 0)
     current = int(step) + 1
     set_progress("generating", current, total, f"Flux step {current}/{total or '?'}")
@@ -811,7 +814,11 @@ def generate_vllm(prompt, dest, system=None, seed=42):
         "n": 1,
     }
     set_progress("generating", 0, 0, "Generating Flux image")
+    if STATE.get("cancel"):
+        raise InterruptedError("Cancelled by user")
     data = http_json(vllm_url("/v1/images/generations"), body, timeout=600)
+    if STATE.get("cancel"):
+        raise InterruptedError("Cancelled by user")
     item = (data.get("data") or [{}])[0]
     raw = item.get("b64_json")
     if not raw:
@@ -963,6 +970,7 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    STATE["cancel"] = False
     text = str(prompt or "")
     cue = lora_trigger(trigger)
     if cue:
@@ -976,6 +984,8 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     PROGRESS["drafts"] = int(drafts or 0)
     claim("flux")
     try:
+        if STATE.get("cancel"):
+            raise InterruptedError("Cancelled by user")
         select_profile(image_profile)
         if klein() and lora:
             raise ValueError("Clear the Schnell LoRA before using Klein or select Legacy.")
@@ -989,6 +999,8 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
                 cuda.reset_peak_memory_stats()
         started = time.perf_counter()
         load(lora, scale, backend)
+        if STATE.get("cancel"):
+            raise InterruptedError("Cancelled by user")
         if cuda:
             cuda.synchronize()
         loaded = time.perf_counter()
@@ -1065,16 +1077,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "Not found"}, 404)
 
     def do_POST(self):
-        """POST /load, /unload, /offload, /generate. Non-blocking LOCK.
+        """POST /load, /unload, /offload, /generate, /cancel. Non-blocking LOCK.
 
         /load claims flux then load(). /offload unloads without releasing
         the GPU (coordinator uses this). /unload without hold releases
         qwen. /generate writes a PNG under inputs/ or outputs/.
+        /cancel sets a flag that the active generate checks between steps.
         Failures unload and return 503.
         """
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
+        if path == "/cancel":
+            STATE["cancel"] = True
+            self._send({"ok": True, "busy": STATE["busy"]})
+            return
         if path not in {"/load", "/unload", "/offload", "/generate"}:
             self._send({"error": "Not found"}, 404)
             return

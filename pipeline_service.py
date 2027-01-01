@@ -129,7 +129,8 @@ def perform(job):
             report[field] = spec[field]
     if action == "approve":
         if spec.get("image"):
-            report["stages"]["image"]["file"] = str(ROOT / spec["image"])
+            from image_service import resolve_source_image
+            report["stages"]["image"]["file"] = str(resolve_source_image(spec["image"]))
         return dict(report=reconstruct_pipeline(report, **options, recon_backend="triposr"))
     return dict(report=craft_pipeline(report, **options, num_parts=int(spec.get("num_parts", 9))))
 
@@ -154,6 +155,13 @@ class Scheduler:
                     return {"error": "Unknown job"}, 404
                 if action == "cancel" and key in self.active:
                     self.active[key].set()
+                    try:
+                        from urllib.request import Request, urlopen
+                        from mini_pipeline import image_endpoint
+                        urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
+                                        headers={"Content-Type": "application/json"}), timeout=2)
+                    except Exception as exc:
+                        logging.warning("Image cancel request failed: %s", exc)
                     return {"id": key, "state": "cancelling"}, 202
                 if key in self.active:
                     return {"error": "Job already running"}, 409

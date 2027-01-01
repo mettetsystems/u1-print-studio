@@ -31,6 +31,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -266,8 +268,39 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
         from urllib.request import Request, urlopen
         req = Request(image_endpoint() + "/generate", data=payload, method="POST",
                       headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=timeout_for("image")) as response:
-            data = json.loads(response.read().decode())
+        box = {}
+
+        def fetch():
+            try:
+                with urlopen(req, timeout=timeout_for("image")) as response:
+                    box["data"] = json.loads(response.read().decode())
+            except Exception as exc:
+                box["error"] = exc
+
+        worker = threading.Thread(target=fetch, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + timeout_for("image")
+        while worker.is_alive():
+            try:
+                check_cancel()
+            except BaseException:
+                try:
+                    urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
+                                    headers={"Content-Type": "application/json"}), timeout=2)
+                except Exception:
+                    pass
+                raise
+            if time.monotonic() >= deadline:
+                try:
+                    urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
+                                    headers={"Content-Type": "application/json"}), timeout=2)
+                except Exception:
+                    pass
+                raise TimeoutError(f"image timed out after {timeout_for('image')}s")
+            worker.join(0.25)
+        if "error" in box:
+            raise box["error"]
+        data = box.get("data") or {}
         if data.get("error"):
             raise RuntimeError(data["error"])
         if image_profile != "auto" and data.get("profile") != image_profile:

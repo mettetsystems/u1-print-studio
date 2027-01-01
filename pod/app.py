@@ -975,7 +975,8 @@ async def pipeline_action(request: Request):
     """POST /api/pipeline/{id}/{action} — proxy POST /jobs/{id}/{action}."""
     key = request.path_params["id"]
     action = request.path_params["action"]
-    payload = await request.json()
+    raw = await request.body()
+    payload = json.loads(raw or b"{}")
     try:
         data, code = await asyncio.to_thread(pipeline_request, f"/jobs/{key}/{action}", payload, timeout=15)
     except Exception as exc:

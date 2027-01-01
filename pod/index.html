@@ -29,8 +29,10 @@ header input,header select,header button{width:auto;margin:0;padding:6px 8px}
 #statusbar pre{margin:0;font:inherit}
 #projectInfo{white-space:nowrap}
 #pipelineStatus{flex:1;text-align:right;white-space:pre-line}
-#workProgress{flex:1}
+#workProgress{flex:1;display:flex;gap:8px;align-items:center}
+#workProgressMeterWrap{flex:1}
 #workProgressLabel{display:block;font-size:12px;margin-bottom:3px;color:#173330}
+#cancelJob{width:auto;margin:0;padding:4px 10px;background:#e8ece6}
 .meter{height:6px;background:#d7dfd8;border-radius:8px;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:#7cb342;transition:width .2s}
 /* Indeterminate slide is used when GET /api/progress percent is missing or still below 12. */
@@ -201,8 +203,11 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
 <div id="statusbar">
   <pre id="projectInfo">Create or select a project before sending a design request.</pre>
   <div id="workProgress" hidden>
-    <span id="workProgressLabel">Working…</span>
-    <div class="meter" id="workProgressMeter"><i id="workProgressFill"></i></div>
+    <div id="workProgressMeterWrap">
+      <span id="workProgressLabel">Working…</span>
+      <div class="meter" id="workProgressMeter"><i id="workProgressFill"></i></div>
+    </div>
+    <button type="button" id="cancelJob">Cancel</button>
   </div>
   <pre id="pipelineStatus" title="Pipeline status">Checking GPU pipeline…</pre>
 </div>
@@ -1423,7 +1428,24 @@ function showWorkProgress(data) {
   document.getElementById('workProgressLabel').textContent = (data && data.message) || 'Working…';
   document.getElementById('workProgressMeter').classList.toggle('indeterminate', Boolean(!data || data.indeterminate || percent < 12));
   document.getElementById('workProgressFill').style.width = percent + '%';
+  const pipeId = (data && data.pipeline && data.pipeline.id) || pipelineJobId;
+  document.getElementById('cancelJob').hidden = !pipeId;
 }
+document.getElementById('cancelJob').onclick = async () => {
+  const id = pipelineJobId || (lastProgress && lastProgress.pipeline && lastProgress.pipeline.id);
+  if (!id) return;
+  const button = document.getElementById('cancelJob');
+  button.disabled = true;
+  try {
+    await fetch('/api/pipeline/' + id + '/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}',
+    });
+  } finally {
+    button.disabled = false;
+  }
+};
 // GET /api/progress for the current project. Failures keep a generic busy meter if agentBusy.
 // 1s poll. GET /api/progress?job_id=. Failures keep a generic meter if agentBusy.
 let progressTimer, progressPending = false, progressFailures = 0;

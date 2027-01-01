@@ -169,6 +169,8 @@ class Tests(unittest.TestCase):
         self.assertIn("Simple redraft", html)
         self.assertIn("Full redraft", html)
         self.assertIn("/simple-redraft", app)
+        self.assertIn('id="cancelJob"', html)
+        self.assertIn("/cancel", html)
         self.assertIn("Feedback for the agent", html)
         self.assertIn("No image selected", html)
         self.assertIn("draft_chosen", app)

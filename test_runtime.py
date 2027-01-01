@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
@@ -145,6 +146,38 @@ class TSR:
         with patch.object(gpu_coord, "http_json", side_effect=TimeoutError):
             with self.assertRaises(TimeoutError), gpu_coord.remote_occupy("qwen"):
                 self.fail("ran without a claim")
+
+    def test_failed_renewals_mark_the_lease_lost(self):
+        def fake(url, payload=None, timeout=8):
+            if url.endswith("/claim"):
+                return {"token": "abc"}
+            if url.endswith("/renew"):
+                raise TimeoutError("coordinator unavailable")
+            return {}
+
+        with patch.object(gpu_coord, "http_json", side_effect=fake), \
+                patch.object(gpu_coord, "_renew_lease", side_effect=TimeoutError("coordinator unavailable")), \
+                patch.object(gpu_coord, "LEASE_SECONDS", 0.3):
+            with self.assertRaisesRegex(RuntimeError, "GPU claim expired"):
+                with gpu_coord.remote_occupy("flux"):
+                    time.sleep(0.6)
+                    self.assertTrue(gpu_coord.lease_lost())
+
+    def test_occupy_surfaces_restore_failure(self):
+        with patch.object(gpu_coord, "claim", return_value={}), \
+                patch.object(gpu_coord, "release", side_effect=RuntimeError("wake failed")):
+            with self.assertRaisesRegex(RuntimeError, "wake failed"):
+                with gpu_coord.occupy("flux"):
+                    pass
+
+    def test_approve_rejects_escaped_image(self):
+        job = {
+            "action": "approve",
+            "request": {"image": "../secret.png"},
+            "report": {"stages": {"image": {"file": "draft.png"}}},
+        }
+        with self.assertRaises(ValueError):
+            service.perform(job)
 
     def test_token_cannot_release_another_claim(self):
         with patch.object(gpu_coord, "claim", return_value={}), patch.object(gpu_coord, "release") as release:
