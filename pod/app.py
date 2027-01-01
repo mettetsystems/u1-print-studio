@@ -313,6 +313,23 @@ async def prompts(_request):
 # Project list payload and CRUD
 # ---------------------------------------------------------------------------
 
+def project_part_boxes(job_id, parts):
+    """Load the newest *-part-boxes.json beside the project's latest part STLs."""
+    files = [str(path) for path in parts or [] if str(path).endswith(".stl")]
+    if not files:
+        return []
+    newest = Path(files[-1])
+    folder = newest.parent if newest.is_absolute() else (ROOT / newest).parent
+    reports = sorted(folder.glob("*-part-boxes.json"))
+    if not reports:
+        return []
+    try:
+        data = json.loads(reports[-1].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
 def project_payload(job):
     """Merge a memory jobs row with artifacts state for the UI project card.
 
@@ -326,6 +343,7 @@ def project_payload(job):
     item = dict(job)
     item["pipeline"] = state.get("pipeline_choice") or ""
     item["parts"] = project_parts(job["id"])
+    item["part_boxes"] = project_part_boxes(job["id"], item["parts"])
     item["review"] = state.get("review") or "idle"
     item["pipeline_id"] = state.get("pipeline_id") or ""
     item["draft_image"] = state.get("draft_image") or ""

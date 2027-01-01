@@ -408,6 +408,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
           <p id="draftHint">Flux drafts appear here for approval before 3D reconstruction.</p>
           <div data-stage="4" hidden>
             <div class="partList" id="imageParts"></div>
+            <pre id="partBoxes" hidden></pre>
             <button type="button" id="handoffCad">Pull parts into Agentic CAD</button>
           </div>
           <pre id="pipelineOut"></pre>
@@ -699,17 +700,36 @@ function partName(f) {
   return m ? m[1].replace('_', ' ').replace(/^./, c => c.toUpperCase()) : stem;
 }
 // Rebuild CAD and image part chips when the latestParts key changes.
-function showParts(parts) {
+function boxFor(file, boxes) {
+  const name = file.split('/').pop();
+  return (boxes || []).find(item => String(item.file || '').endsWith(name));
+}
+function showParts(parts, boxes) {
   const list = latestParts(parts);
   for (const id of ['cadParts', 'imageParts']) {
     // dataset.key avoids wiping chip DOM on every 5s poll when the part list is unchanged.
     const box = byId(id);
-    const key = list.join('|');
+    const key = list.join('|') + '|' + JSON.stringify(boxes || []);
     if (box.dataset.key !== key) {
       box.dataset.key = key;
-      box.replaceChildren(...list.map(f => { const b = document.createElement('button'); b.type = 'button'; b.dataset.file = f; b.textContent = partName(f); b.title = f; return b; }));
+      box.replaceChildren(...list.map(f => {
+        const b = document.createElement('button');
+        const info = boxFor(f, boxes);
+        b.type = 'button';
+        b.dataset.file = f;
+        b.textContent = info ? `${partName(f)} · ${info.size.map(v => Math.round(v)).join('×')} mm` : partName(f);
+        b.title = info ? `${f}\nbox ${info.size.join(' × ')} mm${info.useless ? '\n' + info.reason : ''}` : f;
+        if (info && info.useless) b.style.outline = '2px solid #a33';
+        return b;
+      }));
     }
   }
+  const report = byId('partBoxes');
+  const flagged = (boxes || []).filter(item => item.useless);
+  report.hidden = !flagged.length;
+  report.textContent = flagged.length
+    ? 'Small or empty parts to review:\n' + flagged.map(item => `${item.file.split('/').pop()}: ${item.size.join(' × ')} mm · ${item.reason}`).join('\n')
+    : '';
   byId('cadPartsBox').hidden = !list.length;
   byId('handoffCad').hidden = !list.length;
   markPart();
@@ -812,7 +832,7 @@ async function refreshProjects() {
   if (current) {
     setProject(current.id, current.title);
     syncPipelinePicks(current.pipeline || pipelineChoice);
-    showParts(current.parts);
+    showParts(current.parts, current.part_boxes);
     showProjectDrafts(current);
     showProjectLora(current);
     showProjectRecon(current);

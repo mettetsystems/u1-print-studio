@@ -569,6 +569,47 @@ def export_part_stls(part_dir, longest_mm, folder, resolution=384):
     return exported, assembled_path, loaded
 
 
+def part_boxes(files, meshes):
+    """Measure one axis-aligned box per exported part and flag likely scraps.
+
+    Inputs: STL paths and the matching millimetre meshes in the same order.
+    Outputs: list of {file, min, max, size, center, volume_mm3, faces, useless, reason}.
+    Side effects: none. Units: millimetres.
+    """
+    boxes = []
+    volumes = []
+    for mesh in meshes:
+        extents = mesh.bounds[1] - mesh.bounds[0]
+        volumes.append(float(max(extents[0], 0) * max(extents[1], 0) * max(extents[2], 0)))
+    assembly = max((max(box) for box in (
+        (mesh.bounds[1] - mesh.bounds[0]).tolist() for mesh in meshes
+    )), default=1.0)
+    largest = max(volumes) if volumes else 1.0
+    for path, mesh, volume in zip(files, meshes, volumes):
+        lo, hi = mesh.bounds
+        size = (hi - lo).tolist()
+        longest = max(size) if size else 0.0
+        reasons = []
+        if longest < 0.05 * max(assembly, 1e-6):
+            reasons.append("longest side under 5% of the kit")
+        if volume < 0.01 * max(largest, 1e-6):
+            reasons.append("box volume under 1% of the largest part")
+        if len(mesh.faces) < 12:
+            reasons.append("too few triangles")
+        boxes.append({
+            "file": str(path),
+            "min": [round(float(v), 3) for v in lo],
+            "max": [round(float(v), 3) for v in hi],
+            "size": [round(float(v), 3) for v in size],
+            "center": [round(float(v), 3) for v in (lo + hi) / 2],
+            "volume_mm3": round(volume, 3),
+            "faces": int(len(mesh.faces)),
+            "useless": bool(reasons),
+            "reason": "; ".join(reasons),
+        })
+    return boxes
+
+
 # ---------------------------------------------------------------------------
 # Folders, drafts, and staged pipeline
 # ---------------------------------------------------------------------------
@@ -784,10 +825,15 @@ def craft_pipeline(report, longest_mm=100, num_parts=9, resolution=384):
     resolution = clamp_mesh_detail(resolution or report.get("mesh_detail") or 384)
     report["mesh_detail"] = resolution
     parts_dir = craft_parts(image_path, int(num_parts), folder, gpus["parts"], resolution)
-    part_files, assembled, _ = export_part_stls(parts_dir, longest_mm, folder, resolution)
+    part_files, assembled, meshes = export_part_stls(parts_dir, longest_mm, folder, resolution)
+    boxes = part_boxes(part_files, meshes)
+    box_path = folder / f"{generation_stem(folder)}-part-boxes.json"
+    box_path.write_text(json.dumps(boxes, indent=2) + "\n", encoding="utf-8")
     report["stages"]["parts"] = {
         "files": part_files,
         "assembled": str(assembled),
+        "boxes": boxes,
+        "box_file": str(box_path),
         "requested": int(num_parts),
         "up_axis": "z",
         "settings": gen_settings.overrides("parts"),

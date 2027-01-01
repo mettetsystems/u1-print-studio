@@ -167,7 +167,7 @@ Choose Agentic CAD or Text-image-3D-PartCrafter for the current project. Design 
 
 ### Workspaces
 
-The switch at the top of the studio opens a workspace for one pipeline. **Agentic CAD** keeps the model viewer beside four tabs: Design, Adjust, Joints and Files. **Image → 3D → Parts** walks through four steps (Describe, Review images, 3D mesh, Parts) and advances on its own as each stage finishes. Click any step to go back and iterate. **Pull parts into Agentic CAD** on the last step opens the parts in the CAD workspace.
+The switch at the top of the studio opens a workspace for one pipeline. **Agentic CAD** keeps the model viewer beside four tabs: Design, Adjust, Joints and Files. **Image → 3D → Parts** walks through four steps (Describe, Review images, 3D mesh, Parts) and advances on its own as each stage finishes. Click any step to go back and iterate. After PartCrafter, each part chip shows its bounding-box size in millimetres, and small or empty scraps are flagged for review. **Pull parts into Agentic CAD** on the last step opens the parts in the CAD workspace.
 
 ### Generation settings
 

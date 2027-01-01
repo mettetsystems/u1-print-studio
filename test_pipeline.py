@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from gpu_assign import assign, find_5090, route, sufficient
+import mini_pipeline
 from mini_pipeline import craft_pipeline, status
 from prompts import catalog, chat_system, image_prompt, image_redraft_prompt
 import image_service
@@ -102,6 +103,15 @@ class Tests(unittest.TestCase):
             self.assertNotIn("joints", parts)
             self.assertNotIn("cuts", parts)
             self.assertEqual([Path(p).name for p in parts["files"]], ["Knight-01-part_00.stl", "Knight-01-part_01.stl"])
+            self.assertEqual(len(parts["boxes"]), 2)
+            self.assertTrue(Path(parts["box_file"]).is_file())
+            self.assertEqual(len(parts["boxes"][0]["size"]), 3)
+            scrap = root / "scrap.stl"
+            tiny = trimesh.creation.box(extents=[0.2, 0.2, 0.2])
+            tiny.export(str(scrap))
+            flagged = mini_pipeline.part_boxes([parts["files"][0], str(scrap)],
+                                               [trimesh.load(parts["files"][0]), tiny])
+            self.assertTrue(flagged[1]["useless"])
             self.assertGreater(trimesh.load(parts["files"][1]).bounds[0][2], 70)
             self.assertEqual(second["generation"], 2)
             self.assertTrue(Path(parts["files"][0]).is_file())

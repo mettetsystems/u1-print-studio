@@ -161,6 +161,7 @@ class Tests(unittest.TestCase):
         self.assertIn("Pull parts into Agentic CAD", html)
         self.assertIn("Approve selected image and generate 3D", html)
         self.assertIn("Continue to PartCrafter", html)
+        self.assertIn('id="partBoxes"', html)
         self.assertIn('id="pipeParts" type="number" min="1" max="16" value="9"', html)
         self.assertIn("U1 bed 270 × 270 mm", html)
         self.assertIn("model centered", html)

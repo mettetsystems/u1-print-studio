@@ -84,6 +84,7 @@ def find_qwen_gguf():
         return find_dev_gguf()
     roots = [
         Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen3-32B-GGUF",
+        Path("/run/media/ojoseph/model-repo/huggingface/hub/models--Qwen--Qwen3-32B-GGUF"),
         Path("/run/media/ojoseph/git-repo/dev-data/huggingface/hub/models--Qwen--Qwen3-32B-GGUF"),
         ROOT / "models",
         Path.home() / ".cache/llama.cpp",
@@ -109,6 +110,7 @@ def find_dev_gguf():
     """
     roots = [
         Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF",
+        Path("/run/media/ojoseph/model-repo/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF"),
         Path("/run/media/ojoseph/git-repo/dev-data/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF"),
         ROOT / "models",
         Path.home() / ".cache/llama.cpp",
