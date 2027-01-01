@@ -39,7 +39,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from lora import list_loras, lora_scale, lora_trigger, resolve_lora
+from lora import check_lora, list_loras, lora_scale, lora_trigger, resolve_lora
 from prompts import IMAGE_NEGATIVE, image_prompt, image_redraft_prompt
 from u1_dev import enabled as dev_enabled, image_size
 import gen_settings
@@ -611,8 +611,20 @@ def select_profile(profile):
         raise RuntimeError(f"Missing {model}. Run make setup-profile PROFILE={profile} on the GPU host.")
 
 
+def load_pipeline():
+    """Return the Diffusers pipeline class for the model that will be loaded."""
+    if klein():
+        try:
+            from diffusers import Flux2KleinPipeline as Pipeline
+        except ImportError as exc:
+            raise RuntimeError("Klein requires updated Diffusers. Run make setup-text.") from exc
+        return Pipeline
+    from diffusers import FluxPipeline as Pipeline
+    return Pipeline
+
+
 def load_diffusers(lora="", scale=1.0):
-    """Load FluxPipeline in bf16 with CPU offload, then apply LoRA.
+    """Load the selected Flux pipeline in bf16 with CPU offload, then apply LoRA.
 
     Inputs: optional LoRA name and scale.
     Outputs: none. Raises if CUDA is missing or RAM is too low.
@@ -621,13 +633,7 @@ def load_diffusers(lora="", scale=1.0):
     global PIPE
     if PIPE is None:
         import torch
-        if klein():
-            try:
-                from diffusers import Flux2KleinPipeline as Pipeline
-            except ImportError as exc:
-                raise RuntimeError("Klein requires updated Diffusers. Run make setup-text.") from exc
-        else:
-            from diffusers import FluxPipeline as Pipeline
+        Pipeline = load_pipeline()
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available for the image endpoint")
         ensure_memory(need_load=True)
@@ -636,6 +642,8 @@ def load_diffusers(lora="", scale=1.0):
                                         local_files_only=STATE["profile"] != "auto" or klein())
         PIPE = ensure_bf16(arm_offload(pipe))
         ensure_rss()
+    if lora:
+        check_lora(lora, STATE["model"])
     apply_lora(PIPE, lora, scale)
     STATE["loaded"] = True
     STATE["sleeping"] = False
@@ -987,8 +995,8 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
         if STATE.get("cancel"):
             raise InterruptedError("Cancelled by user")
         select_profile(image_profile)
-        if klein() and lora:
-            raise ValueError("Clear the Schnell LoRA before using Klein or select Legacy.")
+        if lora:
+            check_lora(lora, STATE["model"])
         ensure_memory(need_load=PIPE is None)
         cuda = None
         backend = generation_backend(source or lora)

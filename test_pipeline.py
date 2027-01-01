@@ -333,6 +333,36 @@ class Tests(unittest.TestCase):
         except (ValueError, FileNotFoundError):
             pass
 
+    def test_lora_checker_matches_loaded_model(self):
+        """A LoRA is accepted only for the Flux family named by its tensors or file."""
+        import json
+        import struct
+        import tempfile
+        from pathlib import Path
+        from lora import check_lora
+
+        def write_lora(path, keys):
+            header = {key: {"dtype": "F16", "shape": shape, "data_offsets": [0, 2]} for key, shape in keys.items()}
+            blob = json.dumps(header).encode()
+            path.write_bytes(struct.pack("<Q", len(blob)) + blob + b"\0\0")
+
+        # lora resolves U1_ROOT once at import, before this fixture starts.
+        with tempfile.TemporaryDirectory() as tmp, patch("lora.ROOT", Path(tmp)):
+            folder = Path(tmp) / "inputs" / "loras"
+            folder.mkdir(parents=True)
+            write_lora(folder / "klein4b-armor.safetensors", {
+                "transformer.transformer_blocks.4.attn.to_q.lora_A.weight": [16, 7680],
+                "transformer.single_transformer_blocks.19.attn.to_q.lora_A.weight": [16, 7680],
+            })
+            write_lora(folder / "schnell-armor.safetensors", {
+                "transformer.transformer_blocks.18.attn.to_q.lora_A.weight": [16, 4096],
+                "transformer.single_transformer_blocks.37.attn.to_q.lora_A.weight": [16, 4096],
+            })
+            self.assertTrue(check_lora("klein4b-armor.safetensors", "black-forest-labs/FLUX.2-klein-4B").is_file())
+            self.assertTrue(check_lora("schnell-armor.safetensors", "black-forest-labs/FLUX.1-schnell").is_file())
+            with self.assertRaisesRegex(ValueError, "schnell LoRA"):
+                check_lora("schnell-armor.safetensors", "black-forest-labs/FLUX.2-klein-4B")
+
 
 if __name__ == "__main__":
     unittest.main()

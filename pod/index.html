@@ -756,7 +756,7 @@ function profileHint() {
   else {
     parts.push('Profile overrides resolution.');
     if (profile === 'quality') parts.push('Klein 9B requires access under its non-commercial license.');
-    if (profile !== 'legacy') parts.push('Klein uses native edits. Clear any Schnell LoRA.');
+    if (profile !== 'legacy') parts.push('Klein uses native edits. Choose a LoRA trained for that Klein size.');
     if (installedProfiles && !installedProfiles.includes(profile))
       parts.push('Weights missing on host. Run make setup-profile PROFILE=' + profile + '.');
   }
@@ -919,7 +919,7 @@ async function refreshLoras() {
   const data = await response.json();
   const pick = document.getElementById('loraPick');
   const current = pick.value;
-  pick.innerHTML = '<option value="">No LoRA (base Flux)</option>' + (data.loras || []).map(item => `<option value="${item.name}">${item.name}</option>`).join('');
+  pick.innerHTML = '<option value="">No LoRA (base Flux)</option>' + (data.loras || []).map(item => `<option value="${item.name}">${item.family ? item.name + ' · ' + item.family : item.name}</option>`).join('');
   if ([...pick.options].some(item => item.value === current)) pick.value = current;
   refreshProjects();
 }
