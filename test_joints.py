@@ -178,6 +178,11 @@ class Drafting(unittest.TestCase):
                 self.assertIn("facing east", joint_plan.context(job))
                 built = joint_plan.build(job)
                 out = built["files"][0]
+                printable = built["plan"]["print_parts"]
+                self.assertEqual(len(printable), 2)
+                self.assertTrue(all((root / f).is_file() for f in printable))
+                self.assertEqual(sum(len(trimesh.load(root / f).faces) for f in printable),
+                                 len(trimesh.load(root / out).faces))
                 shift = built["plan"]["frames"][out]["shift"]
                 mesh = trimesh.load(str(root / out))
                 self.assertGreater(mesh.bounds[1][0], 20 + shift[0] + 5)
@@ -260,8 +265,18 @@ class Assembly(unittest.TestCase):
                 self.assertEqual(len(plan["objects"]), 8)
                 self.assertEqual(sum(1 for e in plan["joints"] if e.get("pin_mm")), 2)
                 built = joint_plan.build(job)
+                self.assertEqual(built["plan"]["preview"], built["files"][0])
                 self.assertTrue(built["files"][0].endswith("-assembly.stl"))
                 self.assertEqual(len(built["files"]), 9)
+                report = built["fit"]
+                self.assertTrue((root / report["path"]).is_file())
+                self.assertEqual(len(report["joints"]), sum(1 + len(e.get("mirror", []))
+                                 for e in plan["joints"] if e["kind"] == "joint"))
+                self.assertTrue(any(row["placement"].get("stock_mm") for row in report["joints"]))
+                self.assertGreater(report["tested"], 0)
+                parts = built["plan"]["print_parts"]
+                self.assertEqual(sum(f.endswith("-body.stl") for f in parts), 8)
+                self.assertTrue(all("/print-parts/" in f and (root / f).is_file() for f in parts))
 
 
 class AgentSettings(unittest.TestCase):

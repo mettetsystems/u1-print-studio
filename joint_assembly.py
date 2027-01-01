@@ -29,6 +29,7 @@ import trimesh
 from scipy.spatial import cKDTree
 
 import joint_build as jb
+import joint_cache
 from joint_build import M, cyl, place, to_mesh, to_solid, union
 
 # Which mating piece belongs to the child part. Others stay loose hardware.
@@ -422,7 +423,7 @@ def _zrange(solid):
     return b[2], b[5]
 
 
-def fit_joint(parent, child, kind, point, axis, size, clearance=0.25):
+def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=None):
     """Return (parent, child, loose_hardware) with the joint seated across the seam."""
     # Inputs: two Manifold solids, catalog id, seam point mm, axis, size mm,
     #   clearance mm. Outputs: updated parent/child solids and loose mates
@@ -432,6 +433,22 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25):
     # s = size/10 converts unit-frame millimetres (builders assume size 10)
     # into world millimetres after build_joint has already scaled the solids.
     j = jb.build_joint(kind, size, clearance)
+    if kind == "living_hinge":
+        # Split the flexure at its midplane for analysis only. Each end
+        # must be attached to its own stock. Reunite them for printing.
+        scale = size/10
+        direction = _unit(axis)
+        web = place(j["male"], np.asarray(point)-2.5*scale*direction, direction)
+        split = float(np.dot(point, direction))
+        plus, minus = web.split_by_plane(direction, split)
+        pocket = place(jb.box(-6, 6, -4, 4, -1.5, 1.5).scale(scale), point, direction)
+        a, b = parent-pocket, child-pocket
+        if placement is not None:
+            placement["flexure"] = True
+            placement["blocked"] = a.min_gap(b, clearance) < clearance-1e-6
+            placement["web_mm"] = 0.6*scale
+            placement["anchors_mm3"] = [float((a ^ minus).volume()), float((b ^ plus).volume())]
+        return a + minus, b + plus, []
     mates = list(j["mates"])
     s = size / 10.0
     pieces = [p for p in [j["male"], *mates] if p is not None]
@@ -455,6 +472,20 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25):
     offset = -(max(low, -2 * s) + work_top) / 2 if kind != "magnet" else 0.0
     axis = _unit(axis)
     origin = np.asarray(point, float) + axis * offset
+    if placement is not None:
+        # Bearing offsets match the unit-frame builders in joint_build.build_unit.
+        local = jb.frame(origin, axis)
+        cross_pin = {"hinge": 4.5, "disc_hinge": 4.5, "rocker": 4, "ratchet": 5}
+        if kind in cross_pin:
+            placement["motion_axis"] = local[:, 0].tolist()
+            placement["pivot_mm"] = (origin + axis * (cross_pin[kind]*s)).tolist()
+        elif kind == "ball":
+            placement["pivot_mm"] = (origin + axis * (4.5*s)).tolist()
+        elif kind == "swivel_hinge":
+            placement["hinge_axis"] = local[:, 0].tolist()
+            placement["pivot_mm"] = (origin + axis * (5*s)).tolist()
+        elif kind == "dovetail":
+            placement["motion_axis"] = local[:, 1].tolist()
     put = lambda m: place(m, origin, axis)
     # Pocket radius 0.75*size is wider than the hardware so the parts can swing.
     radius = size * 0.75
@@ -498,8 +529,6 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25):
             # Loose barbell or plug also needs running clearance in the parent.
             parent = parent - put(_grow(mates[0], clearance))
         parent = parent - put(_grow(child_piece, clearance))
-    elif kind == "living_hinge":
-        child = child + put(j["male"])
     loose = [put(m) for m in mates]
     return _main(parent), _main(child), loose
 
@@ -514,7 +543,7 @@ def _main(solid):
     return keep[0] if len(keep) == 1 else union(*keep)
 
 
-def assemble(plan, root, clearance=0.25, target=60000):
+def assemble(plan, root, clearance=0.25, target=60000, placements=None):
     """Build every part of the plan with its joints. Returns ({name: mesh}, {name: [hardware]}, notes)."""
     # Inputs: plan dict, project root, clearance mm, simplify target.
     # Side effects: may write the part_solid cache. Open meshes are returned
@@ -532,6 +561,7 @@ def assemble(plan, root, clearance=0.25, target=60000):
             notes.append(f"{n} is not a closed solid, so its joints were left off")
         else:
             solids[n] = solid
+    original = solids.copy()
     for e in plan["joints"]:
         a, b = e["object"], e.get("child")
         if a not in solids or e["kind"] == "note":
@@ -539,19 +569,34 @@ def assemble(plan, root, clearance=0.25, target=60000):
         # Explicit size_mm wins, then the survey auto_mm, then auto_size of
         # the parent AABB.
         size = e.get("size_mm") or e.get("auto_mm") or jb.auto_size(objs[a]["size"])
-        if e.get("contact_mm") and b in solids and e["kind"] == "joint":
-            axis = e.get("axis") or jb.direction_vector(e["cardinal"], e["vertical"])
-            # Mirror list holds the other side of a paired part. Each side
-            # is fitted independently onto the same parent/child solids.
-            for at, heading in [(e["contact_mm"], axis)] + [(m["contact_mm"], m["axis"]) for m in e.get("mirror") or []]:
+        if b and e["kind"] == "joint":
+            import joint_placement
+            if b not in solids or not e.get("contact_mm"):
+                notes.append(f"{e['name']}: missing seam or solid")
+                continue
+            for side, site in enumerate([e, *e.get("mirror", [])]):
+                at, heading = site.get("contact_mm"), site.get("axis")
+                record = {}
+                if placements is not None:
+                    placements.setdefault(e["id"], []).append(record)
                 try:
-                    pa, pb, loose = fit_joint(solids[a], solids[b], e["joint"], at, heading, size, clearance)
+                    if placements is not None:
+                        auto = (e.get("source") == "draft" and not e.get("pin_mm")
+                                and not site.get("pin_mm") and not site.get("adjusted"))
+                        record.update(joint_placement.inspect(original[a], original[b], at, heading,
+                                                             size, clearance, suggest=auto,
+                                                             flexure=e["joint"] == "living_hinge"))
+                        if "invalid_frame" in record["issues"]:
+                            continue
+                    pa, pb, loose = joint_cache.fitted(fit_joint, solids[a], solids[b], e["joint"], at, heading, size,
+                                              max(clearance, e.get("fit_clearance", clearance)), record)
                     if pa.is_empty() or pb.is_empty():
                         raise ValueError("empty result")
                     solids[a], solids[b] = pa, pb
                     hardware[a] += [to_mesh(m) for m in loose]
                 except Exception as exc:
-                    notes.append(f"{e['name']}: could not fit this joint ({str(exc)[:80]})")
+                    record.setdefault("issues", []).append("build_failed")
+                    notes.append(f"{e['name']} side {side+1}: could not fit this joint ({str(exc)[:80]})")
             continue
         # Pin or accessory on one part: same attach path as a single mesh.
         # pin_mm is already in draft millimetres. Otherwise surface_anchor
@@ -585,9 +630,13 @@ def write_assembly(plan, root, out_dir, prefix, only="", clearance=0.25, target=
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    bodies, hardware, notes = assemble(plan, root, clearance, target)
+    ids = jb.file_ids(plan)
+    placements = {}
+    bodies, hardware, notes = assemble(plan, root, clearance, target, placements)
     wanted = [only] if isinstance(only, str) and only else list(only or [])
+    print_parts, body_files = [], {}
     files, frames, whole = [], {}, []
+    scene, start = [], 0
     # separate objects are pinned STLs in their own frame; they are written
     # if requested but omitted from the combined assembly mesh.
     shared = {o["name"] for o in plan["objects"] if not o.get("separate")}
@@ -598,21 +647,57 @@ def write_assembly(plan, root, out_dir, prefix, only="", clearance=0.25, target=
         group = [bodies[n]] + hardware.get(n, [])
         if n in shared:
             whole += group
+            count = sum(len(m.faces) for m in group)
+            scene.append(dict(name=n, group=o.get("group") or "Core", start=start, count=count,
+                              center=bodies[n].bounds.mean(0).round(2).tolist()))
+            start += count
         if wanted and n not in wanted:
             continue
         # Copy before centre_on_grid so the assembly concatenation still
         # uses the original assembled coordinates.
         copies = [m.copy() for m in group]
         shift = jb.center_on_grid(copies)
-        path = out_dir / f"{prefix}-{jb.slug(n)}.stl"
+        path = out_dir / f"{prefix}-{ids[n]}.stl"
         trimesh.util.concatenate(copies).export(str(path))
+        separate = jb.export_print_parts(path, copies)
+        print_parts.extend(separate)
         files.append(str(path))
-        frames[str(path)] = {"object": n, "shift": [round(float(v), 3) for v in shift]}
+        body_files[n] = separate[0]
+        frames[str(path)] = {"object": n, "shift": [float(v) for v in shift]}
     if not files:
         raise ValueError("No joints to build")
+    # A flexure is a single print, even when several hinges form a chain.
+    groups = [{name} for name in body_files]
+    for entry in plan["joints"]:
+        if entry.get("joint") != "living_hinge" or not entry.get("child"):
+            continue
+        linked = {entry["object"], entry["child"]}
+        if linked & body_files.keys() and not linked <= body_files.keys():
+            raise ValueError("Build both sides of a living hinge together.")
+        selected = [g for g in groups if g & linked]
+        if len(selected) == 2:
+            groups = [g for g in groups if g not in selected] + [set.union(*selected)]
+    for group in groups:
+        if len(group) < 2:
+            continue
+        combined = union(*(to_solid(bodies[n]) for n in sorted(group)))
+        if combined.is_empty() or len(combined.decompose()) != 1:
+            raise ValueError("Living hinge did not form a single solid. Check both anchors.")
+        for name in group:
+            source = Path(body_files[name])
+            print_parts.remove(str(source))
+            destination = out_dir / source.name
+            source.replace(destination)
+            body_files[name] = str(destination)
+        fused = out_dir / "print-parts" / f"{prefix}-{ids[min(group)]}-flex.stl"
+        mesh = to_mesh(combined)
+        jb.center_on_grid([mesh])
+        mesh.export(fused)
+        print_parts.append(str(fused))
     if not wanted and len(shared) > 1:
         path = out_dir / f"{prefix}-assembly.stl"
         trimesh.util.concatenate(whole).export(str(path))
         files.insert(0, str(path))
         frames[str(path)] = {"object": "", "shift": [0, 0, 0]}
-    return {"files": files, "notes": sorted(set(notes)), "frames": frames}
+    return {"files": files, "notes": sorted(set(notes)), "frames": frames, "print_parts": print_parts,
+            "placements": placements, "body_files": body_files, "scene": scene}

@@ -48,7 +48,7 @@ The model viewer lets the user select a part or region, tag it, preview a manual
 - PartCrafter supplies plain parts. The first joint draft is fitted to them automatically. Each part stays whole, and a mirrored pair shares one joint entry for both sides. Split a part only when the user asks, with `joint_draft` guide text "split <part>".
 - The user can drop several pins on a model and apply them in one pass. Pinned joints are exact locations. Keep them. Carry out every pinned note in the same turn, working on the named part file at the given coordinates.
 - Use `add_joint` to attach one catalog joint to an end of an existing STL. Catalog joints are prototypes, so recommend a fit coupon.
-- After a joint build, read the PyBullet fit report. The studio revises failed unpinned joints and rebuilds, up to one revision per current part. Do not override a measured bind with a guessed clearance.
+- Read the fit result returned by `joint_draft` action `build`. The studio can revise automatic joints within the shared part count budget. Report remaining failures and incomplete checks.
 
 ## Job graph
 
@@ -103,6 +103,20 @@ For accurate geometry, use the photo as a proportion guide and follow the tool s
 ## Assembly
 
 Choose a broad solid seam away from stress concentrations. Use the workspace joint helper for horizontal splits. Use a pivot for axial rotation, ball for angular movement or snap for fixed assembly. Center X/Y are relative to the input STL coordinates. The cut is horizontal. Rotate the source first for a different axis. Inspect socket wall, insertion access, part collisions through motion and layer orientation. Print a coupon at the same settings before committing. Split further by repeating on one output. Check the actual mechanism for pullout, flex fatigue and play. Treat these connectors as prototypes.
+
+## Joint placement and plate checks
+
+Use the workspace tools `stress_part` and `inspect_gcode` for the optional load comparison and plain-text slice checks.
+
+- Where available, review finished wall samples, the combined pose collision list, support margins and one-second locked-pose tilt. Report which poses were tested, the effective density, peak gravity moments and any measured holding limit. Zero capacity in settings means unknown. Keep wall and balance warnings visible even if fit passes. A living hinge needs one continuous print, two anchored ends, clearance to bend and a flexure coupon.
+- Compare any repair copy against the original mesh and dimensions. Use the optional stress solver only with supplied material properties, fixed face and load vector. Compare grid resolutions and report volume error. Solid isotropic estimates cannot establish printed strength.
+- In the plate planner, compare **Print optimized** with the intended orientation and tension axis. Run **Validate plate** for each plate. Review floating shells, thin walls, overhang and bridge candidates, support estimates, toolhead clearance and tower space. Verify the inventory and slot mapping after opening the multi-object 3MF in Orca.
+- Inspect each text slice for extrusion moves, bounds, tool changes and warnings. Review the actual slicer preview including macros, offsets and tool travel. Label any unavailable checks unverified and never send printer commands.
+
+- In U1 Print Studio, use **Build all joints** for an assembly check. Read the latest build’s `fit-report.json` and construction notes. Report the status, sampled versus declared sites, each failed side, measured gap versus requested clearance, and any colliding parts and sampled poses. Missing mates, missing solids, skipped sites and zero samples cannot establish fit. A selected-object build alone cannot verify the assembly.
+- Check each seam against the intended landmarks and motion axis. Inspect Manifold3D’s center and rim probes for opposing surfaces and stock depth on both parts. These are measurements before cutting. Verify the finished socket walls, engagement, retention and insertion path separately. Review both individual chains and simultaneous poses, then check loose hardware and mirrored limbs independently.
+- Preserve user pins and explicit edits. Review automatic shifts, size changes and clearance changes before accepting a revision. After edits, rebuild and inspect the new report. Keep unresolved builds labeled as prototypes. Test physical coupons before relying on fit or load capacity.
+- For plate layout use the latest build’s `print-parts/` files once each. Exclude assembly previews and grouped duplicates. Review orange stability warnings, bed contact, support margin and tipping angle. Try **Best balance** when orientation is flexible, then check layer strength and supports. Static balance assumes uniform solid material and does not establish print adhesion.
 
 ## Strength per gram
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SERVERS = {"u1-cad", "u1-workspace", "blender", "freecad", "orca", "u1-photo"}
@@ -32,6 +33,62 @@ def configured_mounts(root):
         return {}
     text = manifest.read_text().partition("\n  volumes:\n")[2]
     return dict(re.findall(r"- name: (orca|gguf)\s+hostPath:\s+path: ([^\n]+)", text))
+
+
+def restore_orca_mount(root):
+    """Upgrade only the legacy manifest layout emitted by the install wizard."""
+    manifest = root / "pod/pod.generated.yaml"
+    if not manifest.is_file():
+        raise ValueError("No generated pod manifest. Run make install first.")
+    text = manifest.read_text()
+    if configured_mounts(root).get("orca"):
+        return  # Preserve explicit native slicer and directory mounts.
+    if re.search(r"(?m)^\s*- name: (orca|ORCA_BIN)\s*$|mountPath: /opt/orca", text):
+        raise ValueError("Partial Orca configuration. Check pod/pod.generated.yaml or run make install.")
+    folder = root / "vendor/orca"
+    if not executable(folder / "AppRun"):
+        raise ValueError("Missing executable vendor/orca/AppRun. Run make setup-orca or configure make install.")
+    markers = ("  - name: studio", "    env:", "    volumeMounts:", "  volumes:")
+    lines = text.splitlines()
+    if any(lines.count(key) != 1 for key in markers) or [lines.index(k) for k in markers] != sorted(
+            lines.index(k) for k in markers):
+        raise ValueError("Unrecognized pod manifest. Review pod/pod.generated.yaml or run make install.")
+    # Keep the wizard formatting used by run.sh. Insert after the headers so
+    # existing sandbox settings, endpoints and optional model mounts stay intact.
+    additions = {
+        "    env:": "    - name: ORCA_BIN\n      value: /opt/orca/AppRun",
+        "    volumeMounts:": "        - name: orca\n          mountPath: /opt/orca",
+        "  volumes:": f"        - name: orca\n          hostPath:\n            path: {json.dumps(str(folder))}\n            type: Directory",
+    }
+    updated = "\n".join(line + ("\n" + additions[line] if line in additions else "") for line in lines) + "\n"
+    with tempfile.NamedTemporaryFile(mode="w", dir=manifest.parent, delete=False) as handle:
+        handle.write(updated)
+    Path(handle.name).replace(manifest)
+    print(f"Added {folder} at /opt/orca in {manifest.name}")
+
+
+def valid_orca_mount(root, path):
+    """Verify the studio container consumes this exact host volume and executable."""
+    try:
+        import yaml
+    except ImportError:
+        print("PyYAML is required for pod checks. Run make setup.", file=sys.stderr)
+        return False
+    try:
+        spec = yaml.safe_load((root / "pod/pod.generated.yaml").read_text())["spec"]
+        studio, = [c for c in spec["containers"] if c["name"] == "studio"]
+        volume, = [v["hostPath"] for v in spec["volumes"] if v["name"] == "orca"]
+        mount, = [m for m in studio["volumeMounts"] if m["name"] == "orca"]
+        binary, = [e["value"] for e in studio["env"] if e["name"] == "ORCA_BIN"]
+        if not path.is_absolute() or Path(volume["path"]) != path or "subPath" in mount:
+            return False
+        if path.is_dir():
+            return (volume.get("type") == "Directory" and executable(path / "AppRun")
+                    and mount["mountPath"] == "/opt/orca" and binary == "/opt/orca/AppRun")
+        return (volume.get("type") == "File" and executable(path)
+                and mount["mountPath"] == binary == "/opt/orca/orca-slicer")
+    except (OSError, KeyError, ValueError, TypeError, yaml.YAMLError):
+        return False
 
 
 def check(mode, root=ROOT, require=()):
@@ -90,10 +147,10 @@ def check(mode, root=ROOT, require=()):
                 paths = {p for p in (mounts.get(key), os.getenv(env) if key == "gguf" else None) if p}
                 for raw in paths:
                     path = Path(raw.strip().strip('"'))
-                    valid = (path.is_dir() or executable(path)) if key == "orca" else present(path)
-                    report("mount-" + key, valid, f"missing {path}, update configuration or run make install", True, str(path))
+                    valid = valid_orca_mount(root, path) if key == "orca" else present(path)
+                    report("mount-" + key, valid, f"invalid mount for {path}, check hostPath, volumeMounts and environment or run make install", True, str(path))
             if not mounts.get("orca"):
-                report("mount-orca", False, "run make setup-orca and make install", True)
+                report("mount-orca", False, "run make pod-mounts for an older installation or make install for a new one", True)
         print("Host GPU components (never copied into the image)")
         report("triposr", all(present(root / f) for f in ("vendor/TripoSR/run.py", "vendor/TripoSR/tsr/system.py",
                "models/TripoSR/model.ckpt", "models/TripoSR/config.yaml")) and executable(root / ".venv/bin/python"),
@@ -129,7 +186,13 @@ def check(mode, root=ROOT, require=()):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("host", "setup", "build", "image"))
+    parser.add_argument("mode", choices=("host", "setup", "build", "image", "pod-mounts"))
     args = parser.parse_args()
+    if args.mode == "pod-mounts":
+        try:
+            restore_orca_mount(ROOT)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        raise SystemExit(0)
     required = os.getenv("U1_REQUIRED_ASSETS", "").replace(",", " ").split()
     raise SystemExit(0 if check(args.mode, require=required) else 1)

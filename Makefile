@@ -76,7 +76,26 @@ pipeline: ## Start the local image to 3D to parts pipeline service
 gpu-coord: ## Start the loopback GPU coordinator for Qwen, Flux and PartCrafter
 	python3 gpu_coord.py
 
-.PHONY: offline-skill test-skill roxy-plates
+.PHONY: repair stress-part inspect-gcode
+export STL FIXED FORCE E_MPA POISSON GCODE
+export GRID ?= 10
+
+repair: ## Repair a separate STL copy and check it (STL=path)
+	@test -f "$$STL" || { echo 'Supply STL=path/to/part.stl'; exit 1; }
+	.cad/bin/python plate_tools.py repair "$$STL"
+
+stress-part: ## Compare elastic deformation (STL=path FIXED=x- FORCE=0,0,-5 E_MPA=2000 POISSON=0.35 GRID=10)
+	@test -f "$$STL" && test -n "$$FIXED" && test -n "$$FORCE" && test -n "$$E_MPA" && test -n "$$POISSON" || { echo 'Supply STL, FIXED, FORCE, E_MPA and POISSON'; exit 1; }
+	.cad/bin/python stress_part.py "$$STL" "$$FIXED" "$$FORCE" "$$E_MPA" "$$POISSON" "$$GRID"
+
+inspect-gcode: ## Check a plain text slice without executing it (GCODE=path)
+	@test -f "$$GCODE" || { echo 'Supply GCODE=path/to/slice.gcode'; exit 1; }
+	python3 inspect_gcode.py "$$GCODE"
+
+.PHONY: offline-skill test-skill roxy-plates plates
+
+plates: ## Arrange a folder of individual STLs for Orca (PARTS=path/to/print-parts)
+	node plates.js
 # Regenerates Roxy plate STLs from local exports. Requires the .cad environment.
 roxy-plates: ## Rebuild wide and two-print Orca plates from local Roxy exports
 	.cad/bin/python outputs/roxy/plates.py
@@ -101,7 +120,7 @@ test-ui: ## Test viewer and parts planner
 
 # CadQuery unit tests plus cad_tools.py --test (STEP round trips).
 test-cad: ## Test CPU studio, geometry and STEP exports
-	.cad/bin/python -m unittest test_local test_joints test_fit
+	.cad/bin/python -m unittest test_local test_joints test_fit test_print_tools
 	.cad/bin/python cad_tools.py --test
 
 # GPU environment smoke test. pipeline.py --test exports STL without inference.
@@ -165,7 +184,9 @@ pod-dev: ## Start the pod with smaller developer models that fit beside a rebuil
 
 # Stops the pod and host studio services before rebuilding the image so the
 # build does not compete with those processes for memory.
-pod-build: setup-orca check-pod-assets ## Rebuild the pod image after stopping the pod and local studio services
+pod-build: setup-orca ## Rebuild the pod image after stopping the pod and local studio services
+	$(MAKE) pod-mounts
+	$(MAKE) check-pod-assets
 	bash pod/stop.sh
 	podman build -t localhost/u1-design-local:offline -f pod/Containerfile .
 
@@ -219,7 +240,7 @@ test-stress: ## Exercise concurrent submissions and dashboard refreshes without 
 	.cad/bin/python -m unittest test_runtime.Stress
 
 .PHONY: test-fit
-test-fit: ## Test PyBullet joint fit checks without building a figure
+test-fit: ## Test joint placement, clearance, motion and revisions on CPU
 	.cad/bin/python -m unittest test_fit
 
 .PHONY: test-orca
@@ -238,12 +259,15 @@ register-freecad-local: ## Register the bundled headless FreeCAD MCP with Codex
 	@test -x .cad/bin/python || { echo 'Run make setup first'; exit 1; }
 	codex mcp add u1-freecad --env U1_CAD_ONLY=1 --env U1_ROOT="$(CURDIR)" -- "$(CURDIR)/.cad/bin/python" "$(CURDIR)/pod/mcp_freecad.py"
 
-.PHONY: check-vendors check-pod-assets
+.PHONY: check-vendors check-pod-assets pod-mounts
+pod-mounts: ## Add the staged Orca mount to an older installed pod without restarting it
+	python3 vendor_assets.py pod-mounts
+
 check-vendors: ## Check host vendor assets without installing anything
 	python3 vendor_assets.py host
 
 check-pod-assets: ## Validate build inputs and configured host mounts before stopping services
-	python3 vendor_assets.py build
+	$(if $(wildcard .cad/bin/python),.cad/bin/python,python3) vendor_assets.py build
 
 .PHONY: setup-profile
 PROFILE ?= balanced

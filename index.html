@@ -221,11 +221,16 @@ img{max-width:100%;border-radius:12px}pre{white-space:pre-wrap;overflow-wrap:any
 <small>85% bed area limit. Yellow marks reserved space. Position the actual tower in Orca. Print by layer and check supports and clearance.</small>
 <div id="parts"></div>
 <button id="pack">Arrange plates</button>
-<p role="status" id="sheetStatus">Keep Z preserves your print orientation. Flat chooses the lowest height with a flat contact face.</p>
+<p role="status" id="sheetStatus">Keep Z preserves your print orientation. Flat chooses a low pose. Best balance favors a larger tipping angle.</p>
 </div><div>
 <canvas id="bed" width="800" height="800" aria-label="Top view of arranged parts"></canvas>
-<div id="plateActions" hidden>
+<div id="plateActions" hidden data-token="TOKEN_VALUE">
+<h3>Print validation</h3>
+<div class="pair"><button id="checkPlate" type="button">Validate plate</button><button id="save3mf" type="button">Save plate 3MF</button></div>
+<div role="status" id="validationReport" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto"></div>
 <label>Print plate<select id="plate"></select></label>
+<div id="balanceReport" role="status" style="max-height:18rem;overflow:auto;overflow-wrap:anywhere"></div>
+<small>Static balance assumes solid, uniform material without adhesion. Margin measures how far the center of mass projects inside the support boundary. Review orange parts in Orca for orientation, brim and supports.</small>
 <div class="pair"><button id="inspectPlate" type="button">View in 3D</button><button id="savePlate" type="button">Save plate STL</button></div>
 </div>
 <small>Check part contact, supports, brim and purge tower space in Orca. Parts remain separate shells.</small>

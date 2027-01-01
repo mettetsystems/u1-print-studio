@@ -247,7 +247,9 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
     if not python.is_file():
         raise RuntimeError("Run make setup-text first")
     dest = Path(dest)
+    request_id = uuid4().hex
     payload = json.dumps({
+        "request_id": request_id,
         "prompt": prompt,
         "filename": dest.name,
         "path": str(dest.relative_to(ROOT)) if dest.is_absolute() and ROOT in dest.parents else dest.name,
@@ -285,14 +287,14 @@ def generate_image(prompt, dest, gpu, seed=42, lora="", lora_scale=1.0, lora_tri
                 check_cancel()
             except BaseException:
                 try:
-                    urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
+                    urlopen(Request(image_endpoint() + "/cancel", data=json.dumps({"request_id": request_id}).encode(), method="POST",
                                     headers={"Content-Type": "application/json"}), timeout=2)
                 except Exception:
                     pass
                 raise
             if time.monotonic() >= deadline:
                 try:
-                    urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
+                    urlopen(Request(image_endpoint() + "/cancel", data=json.dumps({"request_id": request_id}).encode(), method="POST",
                                     headers={"Content-Type": "application/json"}), timeout=2)
                 except Exception:
                     pass
@@ -826,7 +828,12 @@ def craft_pipeline(report, longest_mm=100, num_parts=9, resolution=384):
     report["mesh_detail"] = resolution
     parts_dir = craft_parts(image_path, int(num_parts), folder, gpus["parts"], resolution)
     part_files, assembled, meshes = export_part_stls(parts_dir, longest_mm, folder, resolution)
-    boxes = part_boxes(part_files, meshes)
+    from concurrent.futures import ThreadPoolExecutor
+    from orientation_analysis import screen
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        analysis = worker.submit(screen, part_files, meshes, gpus)
+        boxes = part_boxes(part_files, meshes)
+        orientation = analysis.result()
     box_path = folder / f"{generation_stem(folder)}-part-boxes.json"
     box_path.write_text(json.dumps(boxes, indent=2) + "\n", encoding="utf-8")
     report["stages"]["parts"] = {
@@ -834,6 +841,7 @@ def craft_pipeline(report, longest_mm=100, num_parts=9, resolution=384):
         "assembled": str(assembled),
         "boxes": boxes,
         "box_file": str(box_path),
+        "orientation": orientation,
         "requested": int(num_parts),
         "up_axis": "z",
         "settings": gen_settings.overrides("parts"),

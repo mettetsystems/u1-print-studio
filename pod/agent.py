@@ -540,7 +540,11 @@ def compact_system(job_id, query):
         "add_joint names its own output file. Never move an object with adjust_stl to imitate a joint. "
         "Pinned joints in the draft are exact spots the user chose. Apply all pinned notes in one pass. "
         "Mirrored pairs share one joint entry; split a part only on request with joint_draft guide 'split <part>'. "
-        "Use joint_draft to create, guide or build the project's joint plan.",
+        "Use joint_draft to create, guide or build the project's joint plan. "
+        "Check finished wall samples, combined poses, gravity and peak moments. Keep unknown capacity explicit. "
+        "Inspect plate warnings and G-code, and require Orca preview before printing. "
+        "Report joint fit status and failures before layout. Missing mates or zero samples mean incomplete. "
+        "Check both sides, stock, motion and gap. Preserve pins. Verify retention and strength separately.",
         "Joint ids: " + ", ".join(JOINT_BY_ID),
         context(job_id)[:2200],
         ("Parts: " + ", ".join(parts)) if parts else "",

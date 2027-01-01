@@ -351,6 +351,42 @@
     renderPins()
   }
 
+  function renderFit(fit) {
+    $('jointFit').hidden = !fit?.status
+    $('fitSites').replaceChildren()
+    if (!fit?.status) return
+    $('fitStatus').textContent = 'Joint fit ' + fit.status + ' · ' + fit.tested + '/' + fit.joints.length + ' sites sampled'
+    $('fitDownload').href = '/download/' + fit.path.split('/').map(encodeURIComponent).join('/')
+    const physics = fit.physics
+    if (physics?.available) {
+      const lines = [physics.mass_g+' g estimated · '+(physics.holding_capacity_nmm || 'unknown')+' N·mm holding capacity',
+        ...physics.poses.map(p => p.pose+' · margin '+(p.margin_mm??'?')+' mm · tilt after 1 s '+p.tilt_after_1s_deg+'°'+(p.review?' · review balance':'')),
+        ...physics.collisions.map(c => c.pose+' collision · '+c.parts.join(' / '))]
+      for (const text of lines) {
+        const line = document.createElement('p')
+        line.textContent = text
+        $('fitSites').append(line)
+      }
+    } else if (physics) $('fitSites').append(physics.reason)
+    for (const row of fit.joints) {
+      const line = document.createElement('p')
+      const gap = row.gap_mm == null ? 'gap unknown' : 'gap ' + row.gap_mm + ' mm'
+      const stock = row.placement.stock_mm
+      const hit = row.collisions[0]
+      line.textContent = [
+        row.id + ' side ' + (row.side + 1) + ' · ' + row.parent + (row.child ? ' → ' + row.child : ''),
+        row.ok ? 'Passed' : row.issues.join(', ').replaceAll('_', ' '),
+        gap + ' (target ' + row.clearance_mm + ' mm)',
+        row.wall_mm && 'sampled walls '+row.wall_mm.map(v=>v??'?').join(' / ')+' mm'+(row.wall_review?' · review wall':''),
+        row.peak_torque_nmm!=null && 'peak moment '+row.peak_torque_nmm+' N·mm',
+        stock && 'stock ' + stock.join(' / ') + ' mm',
+        row.previous_contact_mm && 'shifted from ' + row.previous_contact_mm.join(', ') + ' to ' + row.contact_mm.join(', ') + ' mm',
+        hit && hit.moving + ' hits ' + hit.fixed + ' at ' + (hit.pose[0] === 'slide' ? hit.pose[2] + ' mm' : hit.pose[1] + '°')
+      ].filter(Boolean).join(' · ')
+      $('fitSites').append(line)
+    }
+  }
+
   // shownKey fingerprints loadedFor, revision, builds and preview so a poll does not rebuild the rows.
   // force true after a POST so a failed edit still restores the selects from the plan.
   // Rebuild the draft summary, split buttons, object picker, and joint rows.
@@ -362,6 +398,7 @@
     if (!force && key === shownKey) return
     // Open New draft when there is no plan; close it when a plan appears.
     shownKey = key
+    renderFit(plan?.fit)
     if ($('jointWork').hidden === Boolean(plan) || !plan) $('jointSetup').open = !plan
     $('jointWork').hidden = !plan
     // No plan: reset the summary and still paint the catalog.

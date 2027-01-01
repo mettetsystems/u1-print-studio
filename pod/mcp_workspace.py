@@ -297,7 +297,10 @@ def joint_draft(action: str = "show", text: str = "", family: str = "auto") -> d
         return {"changes": changes, "not_understood": unparsed, "path": plan.get("preview", "")}
     if action == "build":
         result = jp.build(job, text)
-        return {"files": result["files"], "notes": result["notes"], "fit": result.get("fit"),
+        # Put the compact verdict before long lists that may be truncated by the agent.
+        fit = result["fit"]
+        return {"summary": fit["summary"], "report": fit["path"], "files": result["files"],
+                "print_parts": result["plan"]["print_parts"], "notes": result["notes"], "fit": fit,
                 "revisions": result.get("revisions"), "budget": result.get("budget")}
     plan = jp.load_plan(job)
     return {"plan": plan_summary(plan) if plan else "No joint draft yet. Use action create."}
@@ -325,6 +328,14 @@ def inspect_gcode(path: str) -> dict:
 
 
 # Rank CSV rows with compare.rank. Expects profile, grams, newtons columns.
+@server.tool()
+def stress_part(stl: str, fixed: str, force_n: list[float], young_mpa: float, poisson: float, grid: int = 10) -> dict:
+    """Coarse solid elastic comparison. Require supplied fixed face (e.g. x-), opposite load XYZ and material data."""
+    path = safe_path(stl, suffixes={".stl"})
+    return json.loads(_run([str(CAD_PYTHON), str(ROOT / "stress_part.py"), str(path), fixed,
+                            ",".join(map(str, force_n)), str(young_mpa), str(poisson), str(grid)]))
+
+
 @server.tool()
 def compare_strength(csv_path: str, minimum_newtons: float) -> dict:
     """Rank measured print profiles from CSV columns profile,grams,newtons."""

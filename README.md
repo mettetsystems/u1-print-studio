@@ -60,7 +60,7 @@ Studio discovers this server automatically. To also expose the headless server t
 
 The bundled Orca MCP supports status checks, support ranking and file-only slicing. Run `make setup-orca` to download the official Snapmaker Orca 2.4.3 Linux AppImage, verify its SHA-256, and extract it under `vendor/orca`. That staged tree is required by `make install`, `make pod-build` and `make pod`. The pod mounts `vendor/orca` at `/opt/orca`. On the CPU desktop the same tree is used first; a native `ORCA_BIN` or the installed `com.orcaslicer.OrcaSlicer` Flatpak still works there. The Flatpak runs with networking disabled and cannot be mounted into the pod. To select a different native slicer use `ORCA_BIN=/absolute/path/to/orca-slicer`. The separate Codex registration target takes an MCP server executable.
 
-Run `make test-orca` to generate a temporary spacer, verify the STL volume and STEP output, rank orientations and check for actual G-code motion commands. Its diagnostic preset is disposable. For real work use a configured 3MF or put your exported machine, process and filament JSON profiles under `inputs/`. Ask the assistant to pass machine and process paths in `settings` and material paths in `filaments` to `slice_model`. Bare STL defaults can fail on Orca 2.5. Check the machine, material and toolpath preview in Orca before printing. No MCP tool starts a print.
+Run `make test-orca` to generate a temporary spacer, verify the STL volume and STEP output, rank orientations, arrange two copies on a plate and check the sliced plate for G-code motion commands. Its diagnostic preset is disposable. For real work use a configured 3MF or put your exported machine, process and filament JSON profiles under `inputs/`. Ask the assistant to pass machine and process paths in `settings` and material paths in `filaments` to `slice_model`. Bare STL defaults can fail on Orca 2.5. Check the machine, material and toolpath preview in Orca before printing. No MCP tool starts a print.
 
 ### Service status
 
@@ -102,7 +102,7 @@ Under **Service status**, **Image service** reports the host model and **Last dr
 
 `make setup` checks the CPU installation, MCP sources and available local runtimes and models. Missing optional assets appear with setup hints. To enforce specific host requirements, use e.g. `make setup U1_REQUIRED_ASSETS=blender,freecad,orca`. The same option works with `make pod-build`.
 
-Before stopping services, `make pod-build` stages Snapmaker Orca if needed and checks required sources plus the Orca and GGUF mounts. Inside the image it checks Python, Blender, FreeCAD, llama-server and the MCP tools, including an actual FreeCAD export. Host GPU environments, weights and vendor directories stay outside the image. A host Flatpak installation of Orca works for the CPU studio. Pod slicing uses the extracted `vendor/orca` tree from `make setup-orca`. Asset checks verify file presence and permissions. Use the integration tests to verify operation.
+Before stopping services, `make pod-build` stages Snapmaker Orca if needed, adds the Orca mount to older generated manifests and checks required sources plus the Orca and GGUF mounts. To migrate an older installation without stopping services, run `make pod-mounts` followed by `make check-pod-assets`. The migration preserves existing mounts and model settings. A new installation still needs `make install`. Inside the image it checks Python, Blender, FreeCAD, llama-server and the MCP tools, including an actual FreeCAD export. Host GPU environments, weights and vendor directories stay outside the image. A host Flatpak installation of Orca works for the CPU studio. Pod slicing uses the extracted `vendor/orca` tree from `make setup-orca`. Asset checks verify file presence and permissions. Use the integration tests to verify operation.
 
 ### Verification and recovery
 
@@ -117,7 +117,7 @@ Before stopping services, `make pod-build` stages Snapmaker Orca if needed and c
 | `make test` | Run the CPU suite including recovery and stress tests |
 | `make test-recovery` | Exercise restart recovery, cancellation, warm workers and GPU handoff using test doubles |
 | `make test-stress` | Check concurrent submissions, duplicate approvals and discovery caching |
-| `make test-fit` | Check PyBullet joint fit reports and the part-count revision budget |
+| `make test-fit` | Check placement, clearance, chain collisions and the revision budget |
 | `make test-mcp` | Verify CAD exports and the CPU assistant using real MCP servers and a simulated provider |
 
 The pipeline service migrates `data/u1-pipeline-jobs.json` to `data/u1-pipeline-jobs.sqlite3` once, preserving the original. Invalid JSON stops migration so it can be repaired. On startup, unfinished actions become failed. Completed stages and pending reviews survive. While the service is stopped, back up the database together with any WAL files. The service logs stage durations in `data/pipeline.log` with three rotated backups.
@@ -183,7 +183,20 @@ The draft opens in an exploded view colored by part group (core, head, arms, leg
 
 The **Joint catalog** shows 26 joint types with an illustration of each. Pick one to add it to an object or preview a 3D sample. The generated joints are prototypes, so print a fit coupon before a full figure. The catalog lives in `joint_catalog.py` and the geometry in `joint_build.py` and `joint_assembly.py`.
 
-After **Build all joints**, PyBullet poses each seam through its catalog motion and measures the remaining gap. A failed unpinned joint raises clearance or shrinks that joint, then rebuilds. The revision budget is the figure’s current part count. Pinned joints stay fixed. The build message and `fit-report.json` in the build folder record the result. Run `make test-fit` to check the fit loop without building a figure. `make setup` installs PyBullet into the CadQuery environment.
+### Joint placement and fit reports
+
+Use **Agentic CAD → Joints → Build all joints** and expand **Joint fit**. The latest build folder contains `fit-report.json`. Each side lists its pivot, axis, measured gap, issues and first collision when present. **Incomplete** means at least one site or required body could not be checked, or there were zero samples. Review individual failures even on incomplete builds. Single-object pins without a mating body cannot establish assembly fit. Editing a draft clears its last result.
+
+- Manifold3D probes the original solids along the placement direction at the center and eight points on a ring of radius 42% of joint size. It flags missing stock, center normals more than 60° from the facing direction, mismatched surfaces, offsets and stock thinner than the larger of 1 mm and 20% of joint size. These are screening heuristics before cutting. They do not measure finished socket walls.
+- Trimesh restores assembled coordinates. Mirrored components are assigned by proximity where the pair separates into two closed pieces. Ambiguous pairs need review. PyBullet screens one moving chain against the stationary bodies at sampled poses. Manifold3D checks nearby solids for actual intersections and clearance. A gap below the requested minimum fails. Excessive separation and a pivot far from either body also trigger review.
+- The studio can shift an automatic site once by at most a quarter of its size to a location that passes the stock checks, adjust that joint’s modeling clearance or reduce its size. It rebuilds and retests within the part-count budget. Pinned sites and user-edited joints stay fixed. Every attempt has a separate build folder.
+- Inspect the intended anatomical position, finished walls, loose hardware, retention, simultaneous motion and loads separately. A pass covers the sampled rigid bodies only. Compound mechanisms use simplified motion. Test a coupon before printing the full kit.
+
+The report also samples finished walls near each pivot. Treat a missing sample or less than 0.8 mm as a review prompt. A living hinge prints as one web with its attached parts. The check covers both anchors and surrounding relief. Verify flex angle and fatigue with a physical coupon.
+
+For complete assemblies, review **Joint fit** for simultaneous rest, partial and combined poses, pairwise intersections, support margin, and tilt after one second under gravity. PyBullet holds each pose rigid on a convex envelope. The model excludes loose hardware, frictional retention and active balancing. **Joints** settings include effective density in g/cm³ (default 1.24) and a measured holding capacity in N·mm (default zero means unknown). The reported peak is the largest sampled gravity moment of the child chain. Exceeding a supplied limit fails the check. Balance and wall warnings remain advisory. Each attempt records its report in project memory. Unchanged seam geometry is cached on disk and recent identical physics results are reused within the process.
+
+Run `make test-fit` for the CPU checks. `make setup` installs Manifold3D 4, Trimesh and PyBullet. Rebuild an existing pod with `make pod-build` to include the new checks and skills.
 
 To mark exact spots, choose **Pin and note** above the model viewer and click the model once per pin. For each pin pick a joint and orientation, or write them in the note, such as "ratchet joint facing east". A pin with only a note, such as "thicken this edge", becomes an edit request. **Apply pins** saves them all in one pass and sends any plain notes to the CAD agent together. The arrow on each pin shows its heading. A solid ring points toward you and a dashed ring points away. Pins join the articulation draft and are included when you build.
 
@@ -331,6 +344,36 @@ For articulated figures, inspect each joint half separately. The viewer displays
 Choose **+ Joint pin** and click or tap the visible STL surface. Dragging still orbits the camera. Choose ball and socket, hinge, pivot or fixed snap. For hinge and pivot select a model axis and rotation. Clockwise and counterclockwise are viewed from the positive axis toward the pin. The gold arc shows direction. Rotate the view if the arc is edge-on.
 
 Select a numbered marker or use the list to move, reclassify or delete it. Markers remain visible through the mesh. Export JSON before starting another job, changing files or refreshing. The plan records model-space surface coordinates in millimeters and applicable axis and direction. Pins are design notes only. A surface point is distinct from an internal joint center. The connector generator needs a separate solid-stock check and does not consume these files or create directional hinges.
+
+## From joint builds to G-code
+
+In the pod, open **Agentic CAD → Joints → Build all joints**, then **Plates → Load joint build**. This replaces the list and arranges the latest build. Rebuild older projects to get individual bodies and loose hardware under the build folder’s `print-parts/` directory. A selected-object build contains only that object and its hardware. Check the fit report before slicing. **Load original parts** uses the latest project parts without joints. Local STL files can also be added. Reload after rebuilding and save downloads before changing projects.
+
+Check the numbered footprints, adjust copies and up axes, and use **Arrange plates** after changes. Choose each plate and **Save plate STL**. Open each STL as one object in Snapmaker Orca, keep the relative placement, and select the U1, nozzle, material and process profiles. STL carries no filament assignments. Check bed placement after import, set supports and prime tower as needed, slice by layer, inspect the preview and export G-code. The planner does not generate printer commands.
+
+For a folder containing only individual part STLs, run `make plates PARTS=path/to/print-parts` with Node.js and the CPU environment from `make setup`. It keeps Z up, uses the spacing defaults below and writes a new `plates-*/` subfolder with plate STLs and a `layout.json` map of filenames, positions, rotations and contact areas. Use the browser for orientation changes. Each input STL stays together, including any disconnected shells within it.
+
+### Print validation and export
+
+In either planner, assign a filament slot per input part. **Print optimized** compares six axes, prefers stable bases, avoids tension across layers along the supplied model axis, then minimizes projected support volume. This assumes consistent face normals. The host pipeline also saves six support projections per part in `pipeline.json`. Batches of at least 50,000 triangles can use the secondary reconstruction card when CUDA is unrestricted and the GPU environment is present. Smaller jobs and fallback analysis use CPU.
+
+After arranging, select each plate and choose **Validate plate**. Review open solids, disconnected or floating shells, sampled wall thickness, overhangs, near-horizontal bridge candidates, bed and tower limits, and the 73 mm toolhead spacing screen. The 45° projection extends unsupported areas to the bed using 15% fill and 1.24 g/cm³. It can double-count supports and cannot distinguish all printable bridges. Verify actual nozzle clearances, brims, tool changes and layer paths in Orca.
+
+**Save plate 3MF** keeps separate named objects, base materials and slot paint for multicolor layouts. White, black, yellow and red represent slots 1 to 4. Confirm physical colors and assignments in the slicer. STL inputs carry no original paint. The file contains geometry and material hints, without machine presets. `make plates` also creates a 3MF and a `.validation.json` report per plate with slot 1 as the default.
+
+- `make repair STL=part.stl` removes duplicate and degenerate faces, fills small holes and fixes normals in a new `part.repaired.stl`. Inspect the reported defects and compare dimensions before using the copy. Existing copies are preserved.
+- `make stress-part STL=part.stl FIXED=x- FORCE=0,0,-5 E_MPA=2000 POISSON=0.35 GRID=10` illustrates a coarse SciPy finite element comparison. Supply measured material properties and actual loads. Clamp one extreme face (x, y or z with a sign) and distribute the XYZ force in newtons across the opposite extreme. Compare grids from 6 to 14 cells along the longest side, the volume ratio, peak von Mises stress in MPa and displacement in mm. The solid isotropic tetrahedral model can miss thin features, layer weakness, infill and stress concentrations. Validate on matched coupons before relying on it.
+- `make inspect-gcode GCODE=plate.gcode` reads plain text without sending commands. The Orca MCP also inspects new text slices. Check extrusion bounds, tool indices, positioning modes, pauses and warnings. Arcs, macros, offsets and containers require slicer review. Always preview the actual U1 profile and layers before printing.
+
+### Check balance before slicing
+
+Both browser planners and `make plates` check every placed copy. The plate selector counts warnings and orange footprints identify parts to review. The browser report and the CLI’s `layout.json` give contact area, estimated center of mass in plate coordinates, signed support margin and tipping angle. The CLI prints warnings and preserves the selected Z orientation. Warnings allow export for review in Orca.
+
+**Best balance** compares the six axis-aligned orientations that fit the bed and tower reservation. It requires a flat contact and a positive tipping angle, favors poses without warnings, then prefers a greater tipping angle and larger contact area. **Keep Z** remains the default. Select **Arrange plates** after changing the orientation.
+
+The static check assumes one rigid, closed solid of uniform density on a level bed. It integrates signed tetrahedron volumes to estimate the center of mass. Vertices within 0.01 mm of the bed define the support polygon, including the span between feet. Only triangles within that tolerance contribute to contact area. A nonpositive margin means gravity projects onto or past a support edge. The angle estimates the smallest tilt toward an edge that would tip the part without sliding. The planner flags point or line support, missing flat contact, contact below 1 mm² and angles below 5°. These thresholds are review prompts. Open, inconsistently wound or disconnected geometry can give unknown balance. Check the mesh or separate loose pieces.
+
+This check evaluates the completed shape. It does not simulate layer growth, infill, motion, adhesion, supports or nozzle strikes. Use Orca’s layer preview to check those printing conditions. PyBullet joint checks still run separately during joint construction.
 
 ## Arrange a parts sheet
 

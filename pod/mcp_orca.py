@@ -79,7 +79,19 @@ def slice_model(model_path: str, output_dir: str = "outputs/orca", settings: lis
                    if p.is_file() and p.stat().st_size and p.stat().st_mtime_ns != before.get(p))
     if not any(name.lower().endswith((".gcode", ".gcode.3mf", ".gcode.gz", ".bgcode")) for name in files):
         raise RuntimeError("Orca produced no new G-code. " + log[-1000:])
-    return {"binary": binary, "output": rel(dest), "files": files, "log": log[-2000:]}
+    sys.path.insert(0, str(ROOT))
+    from inspect_gcode import inspect_file
+    checks = {}
+    for name in files:
+        if name.lower().endswith(".gcode"):
+            try:
+                checks[name] = inspect_file(safe_path(name, suffixes={".gcode"}))
+            except (OSError, ValueError) as exc:
+                checks[name] = {"error": str(exc)}
+        elif name.lower().endswith((".gcode.3mf", ".gcode.gz", ".bgcode")):
+            checks[name] = {"error": "Container requires slicer preview"}
+    return {"binary": binary, "output": rel(dest), "files": files, "log": log[-2000:],
+            "inspection": checks, "preview_required": True}
 
 
 # Fallback ranking via supports.py when a verified slice is not available.

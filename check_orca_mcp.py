@@ -3,6 +3,8 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -33,17 +35,45 @@ async def main():
         print("Support ranking passed", flush=True)
         if not status["available"]:
             raise SystemExit("Slicing unavailable. Set ORCA_BIN to the local slicer executable.")
-        # Orca 2.5 requires an extruder reset for its generic relative extrusion defaults.
-        # This disposable settings file is only for the CLI smoke test.
-        profile = folder / "diagnostic.json"
-        profile.write_text(json.dumps({"type": "machine", "name": "Diagnostic only", "from": "User",
-                                       "version": "2.0.0.0", "layer_change_gcode": "G92 E0"}))
-        result = await call_mcp("orca__slice_model", {"model_path": model,
-                                "settings": [str(profile.relative_to(ROOT))],
+        # Round-trip two independent parts through the same packer as the studio.
+        parts = folder / "print-parts"
+        parts.mkdir()
+        for i in range(2):
+            (parts / f"spacer-{i}.stl").write_bytes(source.read_bytes())
+        subprocess.run(["make", "plates", f"PARTS={parts}"], cwd=ROOT, check=True)
+        plate, = parts.glob("plates-*/*.stl")
+        layout = json.loads((plate.parent / "layout.json").read_text())
+        assert len(layout[0]["parts"]) == 2
+        for item in layout[0]["parts"]:
+            balance = item["stability"]
+            assert not balance["warnings"] and balance["margin_mm"] > 11
+            assert abs(balance["center_mm"][2] - 2) < .01
+        packed = trimesh.load(plate)
+        assert len(packed.split()) == 2 and abs(packed.volume - 2 * mesh.volume) < 1
+        model = str(plate.relative_to(ROOT))
+        # Snapmaker Orca checks machine/process compatibility. Copy the bundled
+        # preset trio into this disposable job so MCP stays within its file roots.
+        profiles = ROOT / "vendor/orca/resources/profiles/Snapmaker"
+        presets = [profiles / "machine/Snapmaker U1 (0.4 nozzle).json",
+                   profiles / "process/0.20mm Standard @Snapmaker U1 (0.4 nozzle).json",
+                   profiles / "filament/Generic PLA @U1 0.4 nozzle.json"]
+        if all(p.is_file() for p in presets) and Path(status["binary"]).is_relative_to(ROOT / "vendor/orca"):
+            machine, process, filament = [str(Path(shutil.copy(p, folder)).relative_to(ROOT)) for p in presets]
+            settings, filaments = [machine, process], [filament]
+        else:
+            profile = folder / "diagnostic.json"
+            profile.write_text(json.dumps({"type": "machine", "name": "Diagnostic only", "from": "User",
+                                           "version": "2.0.0.0", "layer_change_gcode": "G92 E0"}))
+            settings, filaments = [str(profile.relative_to(ROOT))], []
+        for model in (model, str(plate.with_suffix(".3mf").relative_to(ROOT))):
+            result = await call_mcp("orca__slice_model", {"model_path": model,
+                                "settings": settings, "filaments": filaments,
                                 "output_dir": str((folder / "slice").relative_to(ROOT))}, job_id=folder.name)
-        gcode = next(ROOT / name for name in result["files"] if name.endswith(".gcode"))
-        assert gcode.is_relative_to(folder) and b"G1 " in gcode.read_bytes()
-        print(f"Local slice passed. {gcode.name} contains movement commands ({gcode.stat().st_size} bytes).")
+            gcode = next(ROOT / name for name in result["files"] if name.endswith(".gcode"))
+            assert gcode.is_relative_to(folder) and b"G1 " in gcode.read_bytes()
+            print(f"Local slice passed. {gcode.name} contains movement commands ({gcode.stat().st_size} bytes).")
+            assert result["inspection"][str(gcode.relative_to(ROOT))]["extrusion_moves"] > 0
+
 
 
 if __name__ == "__main__":

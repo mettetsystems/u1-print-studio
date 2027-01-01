@@ -172,6 +172,11 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 .setField textarea{min-height:44px;margin-top:3px}
 .setField small{display:block;color:#5b6f6b;font-size:11.5px;margin-top:2px}
 button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text-align:left;color:#2f6b3a}
+#bed{display:block;width:100%;background:#123632;border-radius:8px;margin:10px 0}
+#parts{max-height:300px;overflow:auto}
+#parts>div{padding:8px 0;border-bottom:1px solid #d7dfd8}
+#parts strong{overflow-wrap:anywhere}
+#parts .remove{flex:0;background:#e8ece6;margin:0}
 </style>
 <!-- ---- Header: pipeline switch, project picker, create-project. -->
 <!-- Header: pipeline tabs call savePipeline(); project picker calls chooseProject(); Create posts POST /api/projects. -->
@@ -221,6 +226,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
         <button type="button" data-tab="design">Design</button>
         <button type="button" data-tab="adjust">Adjust</button>
         <button type="button" data-tab="joints">Joints</button>
+        <button type="button" data-tab="plates">Plates</button>
         <button type="button" data-tab="files">Files</button>
       </nav>
       <!-- Design panel: chat form posts POST /api/chat with channel cad. Hidden when design_request is false. -->
@@ -272,6 +278,11 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
     <form id="jointForm" onsubmit="return false">
       <strong>Articulation draft</strong>
       <p id="jointSummary">Create a first draft of the joints for this figure.</p>
+      <details id="jointFit" hidden>
+        <summary id="fitStatus"></summary>
+        <div id="fitSites"></div>
+        <a id="fitDownload" download>Download fit report</a>
+      </details>
       <!-- New draft group: description, family, source. Create joint draft posts POST .../joints/draft. -->
       <details id="jointSetup" open><summary>New draft</summary>
       <input id="jointDesc" aria-label="Figure description" placeholder="Describe the figure (optional), e.g. 7 inch armored knight">
@@ -318,6 +329,35 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
     </form>
   </section>
       </div>
+      <form id="sheet" data-panel="plates" hidden>
+        <h2>Arrange U1 plates</h2>
+        <p class="hint">Replace the list with the latest build or the original project parts. A selected-object build includes only that object and its hardware.</p>
+        <div class="pair">
+          <button type="button" id="loadBuild">Load joint build</button>
+          <button type="button" id="loadParts" class="quiet">Load original parts</button>
+        </div>
+        <p id="plateSource" class="hint"></p>
+        <label>Part files<input id="partFiles" type="file" multiple accept=".stl"></label>
+        <div class="pair"><label>Gap (mm)<input type="number" id="gap" min="0" max="150" step="0.1" required value="73"></label>
+        <label>Edge (mm)<input type="number" id="margin" min="11" max="100" step="0.1" required value="11"></label></div>
+        <label>Prime tower square (mm)<input type="number" id="tower" min="0" max="200" required value="70"></label>
+        <small>85% bed area limit. Yellow marks reserved space. Position the actual tower in Orca. Print by layer and check supports and clearance.</small>
+        <div id="parts"></div>
+        <button id="pack">Arrange plates</button>
+        <p role="status" id="sheetStatus">Keep Z preserves your print orientation. Flat chooses a low pose. Best balance favors a larger tipping angle.</p>
+        <canvas id="bed" width="800" height="800" aria-label="Top view of arranged parts"></canvas>
+        <div id="plateActions" hidden>
+<h3>Print validation</h3>
+<div class="pair"><button id="checkPlate" type="button">Validate plate</button><button id="save3mf" type="button">Save plate 3MF</button></div>
+<div role="status" id="validationReport" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto"></div>
+        <label>Print plate<select id="plate"></select></label>
+<div id="balanceReport" role="status" style="max-height:18rem;overflow:auto;overflow-wrap:anywhere"></div>
+<small>Static balance assumes solid, uniform material without adhesion. Margin measures how far the center of mass projects inside the support boundary. Review orange parts in Orca for orientation, brim and supports.</small>
+        <div class="pair"><button id="savePlate" type="button">Save plate STL</button></div>
+        </div>
+        <small>Check part contact, supports, brim and purge tower space in Orca. Parts remain separate shells.</small>
+        <p>Open each plate as one object in Snapmaker Orca. Keep the spacing, select your U1 and filament profiles, slice, review the layers and export G-code.</p>
+      </form>
       <div class="card" data-panel="files" data-slot="files" hidden></div>
     </div>
     <div class="col" data-slot="viewer"></div>
@@ -497,6 +537,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
 </div></dialog>
 <script src="/health.js"></script>
 <script src="/markup.js"></script>
+<script src="/sheet.js"></script>
 <script src="/joints.js"></script>
 <script src="/settings.js"></script>
 <script>
@@ -754,7 +795,46 @@ function syncProjectPicks(id) {
   projectPickHeader.value = id || '';
 }
 // Set the current project id, persist it, and update the status line. Clears the legacy u1JobId key.
+// The pod viewer stores millimetres. The planner expects centred vertices scaled by radius.
+const plateSheet = initSheet(buffer => {
+  const {xyz, size, center} = u1markup.readSTL(buffer);
+  for (let i = 0; i < xyz.length; i++) xyz[i] -= center[i % 3];
+  return {xyz, size, center, radius: 1};
+});
+function loadPlateSource(build) {
+  const id = jobId;
+  plateSheet.replace(async () => {
+    if (!id) throw Error('Select a project first.');
+    let paths, summary;
+    const {plan, pending, part_files} = await pollJSON('/api/projects/' + encodeURIComponent(id) + '/joints');
+    if (build) {
+      if (pending || !plan?.print_parts?.length) throw Error('Build joints in the Joints tab first. Older builds need rebuilding to separate hardware.');
+      paths = plan.print_parts;
+      summary = 'Joint build ' + plan.builds + ' · ' + (plan.fit?.status ? plan.fit.summary : 'Placement unverified. Rebuild for a current fit report.');
+    } else {
+      paths = part_files;
+      summary = 'Original parts without added joints';
+    }
+    if (id !== jobId) return [];
+    if (!paths.length) throw Error('No project parts available.');
+    return paths.map(path => ({
+      summary,
+      name: path.split('/').pop(),
+      async arrayBuffer() {
+        const response = await fetch(downloadUrl(path), {cache: 'no-store'});
+        if (!response.ok) throw Error('Cannot load ' + this.name);
+        return response.arrayBuffer();
+      }
+    }));
+  });
+}
+byId('loadBuild').onclick = () => loadPlateSource(true);
+byId('loadParts').onclick = () => loadPlateSource(false);
 function setProject(id, title) {
+  if (jobId !== (id || '')) {
+    plateSheet.reset();
+    byId('plateSource').textContent = '';
+  }
   if (jobId !== (id || '')) { health.clear('Project job'); health.clear('Last request'); health.clear('Image profile'); lastProgress = null; }
   jobId = id || '';
   if (jobId) localStorage.setItem('u1ProjectId', jobId);

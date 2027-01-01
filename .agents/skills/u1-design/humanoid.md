@@ -24,6 +24,8 @@ Use this workflow when the user says `HUMANOID` or asks to create or revise a pr
 
 ### Check the first version before presenting it
 
+- For each side, check the joint center against the intended anatomical landmark, the hinge pin against the bend axis and the socket against local material depth. Where available, review the latest joint placement report for missing sites, clearance and chain collisions. A geometric pass alone cannot establish anatomical correctness. Check unsplit pairs independently before claiming left and right motion.
+- Check sampled walls at shoulder and hip sockets, torque from downstream limbs and balance in every available combined pose. Report unmeasured holding capacity and missing poses. Validate with coupons and include accessories in a separate load check.
 - Inspect standing, intended display and full hip bend poses. Check both sides through sampled swivel, hinge and combined motion, including fitting over accessories. Sample hip flexion at one-degree intervals where tools permit. Check pivot coincidence after export and keep related parts on a shared rigid transform. Correct collisions or state actual limits and any necessary arm clearance.
 - Keep an editable Blender assembly with joint origins and parented limbs, CAD source and dimensions, separate closed parts, and a clearly labeled assembled preview. Include a face close-up, neutral clothing view and joint breakdown. Verify the 3D viewer against exported parts where available. Label faceted STEP exports.
 - Follow the shared print layout and Orca color handoff rules for all figure kits. Default to PLA1 white, PLA2 black, PLA3 yellow and PLA4 red unless other slots are specified. Label each printable plate separately from assembled pose previews.

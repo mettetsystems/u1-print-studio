@@ -57,11 +57,57 @@ class VendorChecks(unittest.TestCase):
             self.file(base + "/transformer/model.safetensors")
             self.assertTrue(vendor_assets.image_profiles.installed("test/model"))
 
+    def legacy(self):
+        return """spec:
+  containers:
+  - name: studio
+    env:
+    - name: U1_MODEL_URL
+      value: "http://127.0.0.1:8081"
+    volumeMounts:
+        - name: data
+          mountPath: /app/data
+  volumes:
+        - name: data
+          hostPath:
+            path: /saved/data
+            type: Directory
+"""
+
+    def test_legacy_pod_mount_upgrade(self):
+        legacy = self.legacy()
+        manifest = self.file("pod/pod.generated.yaml", legacy)
+        with self.assertRaisesRegex(ValueError, "AppRun"):
+            vendor_assets.restore_orca_mount(self.root)
+        self.assertEqual(manifest.read_text(), legacy)
+        self.file("vendor/orca/AppRun")
+        vendor_assets.restore_orca_mount(self.root)
+        updated = manifest.read_text()
+        self.assertEqual(updated.count("- name: orca\n"), 2)
+        for line in ("value: /opt/orca/AppRun", "mountPath: /opt/orca", "path: /saved/data",
+                     'value: "http://127.0.0.1:8081"'):
+            self.assertIn(line, updated)
+        self.assertTrue(vendor_assets.check("build", self.root))
+        vendor_assets.restore_orca_mount(self.root)
+        self.assertEqual(manifest.read_text(), updated)
+        for field in ("ORCA_BIN", "mountPath: /opt/orca", "value: /opt/orca/AppRun", "type: Directory"):
+            manifest.write_text(updated.replace(field, field + "-wrong"))
+            self.assertFalse(vendor_assets.check("build", self.root), field)
+
+    def test_mount_upgrade_preserves_custom_install(self):
+        custom = self.file("custom/orca-slicer")
+        manifest = self.file("pod/pod.generated.yaml",
+                             f"spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: {custom}\n")
+        original = manifest.read_text()
+        vendor_assets.restore_orca_mount(self.root)
+        self.assertEqual(manifest.read_text(), original)
+
     def test_preflight(self):
         self.assertFalse(vendor_assets.check("build", self.root))
         self.file("vendor/orca/AppRun")
         self.assertFalse(vendor_assets.check("build", self.root))
-        self.file("pod/pod.generated.yaml", "spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: " + str(self.root / "vendor/orca") + "\n")
+        self.file("pod/pod.generated.yaml", self.legacy())
+        vendor_assets.restore_orca_mount(self.root)
         self.assertTrue(vendor_assets.check("build", self.root))
         self.file("pod/mcp_freecad.py", "")
         self.assertFalse(vendor_assets.check("build", self.root))
@@ -74,7 +120,8 @@ class VendorChecks(unittest.TestCase):
 
     def test_required_gpu_tree_needs_weights(self):
         self.file("vendor/orca/AppRun")
-        self.file("pod/pod.generated.yaml", "spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: " + str(self.root / "vendor/orca") + "\n")
+        self.file("pod/pod.generated.yaml", self.legacy())
+        vendor_assets.restore_orca_mount(self.root)
         for path in (".venv/bin/python", "vendor/TripoSR/run.py", "vendor/TripoSR/tsr/system.py", "models/TripoSR/config.yaml"):
             self.file(path)
         self.assertFalse(vendor_assets.check("build", self.root, ["triposr"]))

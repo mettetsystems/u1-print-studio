@@ -422,6 +422,8 @@ def _commit(job_id, plan, note=""):
     """Bump revision, drop the built-file list, optionally append guidance, save."""
     plan["revision"] = plan.get("revision", 1) + 1
     plan.pop("built", None)
+    plan.pop("print_parts", None)
+    plan.pop("fit", None)
     if note:
         plan["guidance"] = (plan.get("guidance") or [])[-19:] + [note]
     return save_plan(job_id, plan)
@@ -678,7 +680,7 @@ def build(job_id, only=""):
     """Write printable STLs for the current draft into a new build folder.
 
     only may name one object. Records frames so later pins on those files
-    map back. Does not re-render the preview (render=False). After each
+    map back. Refresh the preview after corrections. After each
     build, PyBullet checks joint fit. Failed unpinned joints are revised
     and rebuilt, up to one revision per current part.
     """
@@ -687,7 +689,11 @@ def build(job_id, only=""):
     plan = _require(job_id)
     folder, slug = _folder(job_id)
     budget = joint_fit.part_budget(plan)
-    clearance = float(plan.get("fit_clearance") or gen_settings.overrides("joints").get("clearance") or 0.25)
+    clearance = float(gen_settings.overrides("joints").get("clearance") or 0.25)
+    refresh = "fit_clearance" in plan or any("fit_clearance" in e for e in plan["joints"])
+    plan.pop("fit_clearance", None)
+    for entry in plan["joints"]:
+        entry.pop("fit_clearance", None)
     revisions = 0
     report = None
     files, notes = [], []
@@ -702,20 +708,31 @@ def build(job_id, only=""):
         notes = result.get("notes", [])
         plan["builds"] = n
         plan["built"] = files
+        plan["print_parts"] = [_rel(f) for f in result["print_parts"]]
         for path, frame in result.get("frames", {}).items():
             plan.setdefault("frames", {})[_rel(path)] = frame
-        report = joint_fit.check_build(plan, result, clearance)
+        report = joint_fit.cached_check_build(plan, result, clearance, gen_settings.get("joints", "density"),
+                                              gen_settings.get("joints", "holding_torque"))
         report["revision"] = revisions
         report["budget"] = budget
+        report["path"] = _rel(folder / prefix / "fit-report.json")
         joint_fit.write_report(folder / prefix, report)
+        open_store().write(job_id, "decision", f"fit_build_{n}", report["path"] + " " + report["summary"], exact=True)
         plan["fit"] = report
-        if report["ok"] or revisions >= budget:
+        if only or report["ok"] or revisions >= budget:
             break
         if not joint_fit.revise(plan, report, clearance):
             break
         revisions += 1
-        clearance = float(plan.get("fit_clearance") or clearance)
-    save_plan(job_id, plan, render=False)
+    if revisions:
+        plan["revision"] += 1
+    if not only and result.get("scene") and files[0].endswith("-assembly.stl"):
+        plan.update(preview=files[0], scene=result["scene"], notes=plan.get("prep_notes", []) + notes)
+        plan.pop("preview_error", None)
+        refresh = False
+    else:
+        refresh = refresh or bool(revisions)
+    save_plan(job_id, plan, render=refresh)
     store = open_store()
     for f in files:
         store.write(job_id, "file", f, f, exact=True)
@@ -762,5 +779,5 @@ def context(job_id):
     if plan.get("preview"):
         lines.append(f"Joint draft preview: {plan['preview']}")
     if plan.get("fit"):
-        lines.append(plan["fit"].get("summary") or "")
+        lines.insert(0, plan["fit"].get("summary") if plan["fit"].get("status") else "Rebuild for current placement checks.")
     return "\n".join(lines)

@@ -47,6 +47,8 @@ Use this workflow when the user says `HUMANOID` or asks to create or revise a pr
 
 ### Check the first version before presenting it
 
+- For each side, check the joint center against the intended anatomical landmark, the hinge pin against the bend axis and the socket against local material depth. Where available, review the latest joint placement report for missing sites, clearance and chain collisions. A geometric pass alone cannot establish anatomical correctness. Check unsplit pairs independently before claiming left and right motion.
+- Check sampled walls at shoulder and hip sockets, torque from downstream limbs and balance in every available combined pose. Report unmeasured holding capacity and missing poses. Validate with coupons and include accessories in a separate load check.
 - Inspect standing, intended display and full hip bend poses. Check both sides through sampled swivel, hinge and combined motion, including fitting over accessories. Sample hip flexion at one-degree intervals where tools permit. Check pivot coincidence after export and keep related parts on a shared rigid transform. Correct collisions or state actual limits and any necessary arm clearance.
 - Keep an editable Blender assembly with joint origins and parented limbs, CAD source and dimensions, separate closed parts, and a clearly labeled assembled preview. Include a face close-up, neutral clothing view and joint breakdown. Verify the 3D viewer against exported parts where available. Label faceted STEP exports.
 - Follow the shared print layout and Orca color handoff rules for all figure kits. Default to PLA1 white, PLA2 black, PLA3 yellow and PLA4 red unless other slots are specified. Label each printable plate separately from assembled pose previews.
@@ -66,6 +68,17 @@ Unless already decided, ask once whether to use installed offline Orca with a ve
 4. Choose hinges or pivots for one axis, ball sockets for angular motion, swivels for axial rotation and snaps for fixed connections. Specify radial versus diametral clearance. Check socket walls, throat, retention, assembly access and layer orientation. Avoid seams at stress concentrations. Recommend a small fit coupon before committing to a full kit.
 5. Verify each part is closed, consistently oriented, connected as intended and has positive volume. Check dimensions after reimport. Test collisions in the reference pose, motion samples and relevant combined poses. Report the angles tested and limitations. Simulated clearance cannot establish friction, fatigue or physical fit.
 6. Update the assembled view from the verified parts. For an articulated Blender scene, place origins at joint centers and parent moving parts in assembly order. Preserve separate objects. Label faceted STEP files and identify which source controls future edits.
+
+## Joint placement and plate checks
+
+- Where available, review finished wall samples, the combined pose collision list, support margins and one-second locked-pose tilt. Report which poses were tested, the effective density, peak gravity moments and any measured holding limit. Zero capacity in settings means unknown. Keep wall and balance warnings visible even if fit passes. A living hinge needs one continuous print, two anchored ends, clearance to bend and a flexure coupon.
+- Compare any repair copy against the original mesh and dimensions. Use the optional stress solver only with supplied material properties, fixed face and load vector. Compare grid resolutions and report volume error. Solid isotropic estimates cannot establish printed strength.
+- In the plate planner, compare **Print optimized** with the intended orientation and tension axis. Run **Validate plate** for each plate. Review floating shells, thin walls, overhang and bridge candidates, support estimates, toolhead clearance and tower space. Verify the inventory and slot mapping after opening the multi-object 3MF in Orca.
+- Inspect each text slice for extrusion moves, bounds, tool changes and warnings. Review the actual slicer preview including macros, offsets and tool travel. Label any unavailable checks unverified and never send printer commands.
+
+- Use the latest joint fit report when available. Check sampled versus declared sites, each side of mirrored joints, minimum gap against the requested clearance, and collisions between each moving chain and the rest of the assembly. Treat zero samples, missing parts or skipped checks as incomplete. If the tools are unavailable, list the measurements that remain unverified.
+- Check the pivot and axis against the intended motion. Measure stock at the seam center and around the joint footprint on both parts before cutting. Verify final walls, engagement, insertion, loose hardware and combined movement separately. Preserve manual pins and edits. Rebuild and recheck after each correction. Print coupons to check retention and real fit.
+- Pack each individual print part once. Exclude grouped copies and assembled previews. Review bed contact, center of mass, support margin and tipping risk. Try a broader resting face when layer strength allows. A static balance estimate cannot establish adhesion.
 
 ## Print layout and Orca color handoff
 

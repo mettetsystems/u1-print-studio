@@ -25,7 +25,7 @@ if [[ ! -f "$YAML" ]]; then
   echo "Run make install first." >&2
   exit 1
 fi
-if ! grep -q 'name: orca' "$YAML"; then
+if ! make check-pod-assets; then
   echo "Snapmaker Orca is required. Run make setup-orca and make install." >&2
   exit 1
 fi

@@ -744,6 +744,19 @@ def slug(text):
     return re.sub(r"[^A-Za-z0-9]+", "-", str(text)).strip("-")[:40] or "object"
 
 
+def file_ids(plan):
+    """Stable even for selected-only rebuilds, punctuation, case and truncated names."""
+    import hashlib
+    result = {}
+    for obj in plan["objects"]:
+        name = obj["name"]
+        token = slug(name) + "-" + hashlib.sha256(name.encode()).hexdigest()[:12]
+        if name in result or token in result.values():
+            raise ValueError("Duplicate object identity: " + name)
+        result[name] = token
+    return result
+
+
 def center_on_grid(meshes):
     """Translate meshes so XY sits on the 270 mm bed centre and min Z is 0.
 
@@ -760,6 +773,19 @@ def center_on_grid(meshes):
     return shift
 
 
+def export_print_parts(path, group):
+    """Keep loose hardware independent without splitting intentional body shells."""
+    folder = path.parent / "print-parts"
+    folder.mkdir(exist_ok=True)
+    files = []
+    for i, mesh in enumerate(group):
+        suffix = f"-mate-{i}" if i else "-body"
+        dest = folder / f"{path.stem}{suffix}.stl"
+        mesh.export(str(dest))
+        files.append(str(dest))
+    return files
+
+
 def build_plan(plan, root, out_dir, prefix, only="", clearance=0.25):
     """Write each object with its joints attached, centered on the grid."""
     # Assembly drafts go to joint_assembly.write_assembly. Otherwise each
@@ -771,6 +797,8 @@ def build_plan(plan, root, out_dir, prefix, only="", clearance=0.25):
         return joint_assembly.write_assembly(plan, root, out_dir, prefix, only, clearance, TUNING["build_faces"])
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    ids = file_ids(plan)
+    print_parts = []
     files, notes, frames = [], [], {}
     for o in plan["objects"]:
         if only and o["name"] not in ([only] if isinstance(only, str) else only):
@@ -789,14 +817,15 @@ def build_plan(plan, root, out_dir, prefix, only="", clearance=0.25):
         notes += extra
         group = [body] + mates
         shift = center_on_grid(group)
-        path = out_dir / f"{prefix}-{slug(o['name'])}.stl"
+        path = out_dir / f"{prefix}-{ids[o['name']]}.stl"
         trimesh.util.concatenate(group).export(str(path))
+        print_parts.extend(export_print_parts(path, group))
         files.append(str(path))
         # shift lets later pins on this written STL map back to draft space.
         frames[str(path)] = {"object": o["name"], "shift": [round(float(v), 3) for v in shift]}
     if not files:
         raise ValueError("No joints to build")
-    return {"files": files, "notes": sorted(set(notes)), "frames": frames}
+    return {"files": files, "notes": sorted(set(notes)), "frames": frames, "print_parts": print_parts}
 
 
 def add_to_file(src, out, kind, cardinal="", vertical=None, size=None, clearance=0.25):

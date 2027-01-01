@@ -354,7 +354,15 @@ async def schema(request):
 # Routes are loopback-only. TrustedHostMiddleware rejects Host headers other
 # than 127.0.0.1 and localhost so a DNS-rebinding page cannot talk to the
 # token-bearing UI. uvicorn binds 127.0.0.1 explicitly in __main__.
-app = Starlette(routes=[Route('/',home), Route('/roxy/{name}',kit_file), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),
+async def plate_request(request):
+    if not secrets.compare_digest(request.headers.get('authorization','').encode(), ('Bearer '+TOKEN).encode()):
+        return JSONResponse({'error':'Invalid local token'}, 401)
+    import plate_tools
+    return await plate_tools.web(request)
+
+
+app = Starlette(routes=[Route('/plate/{action}', plate_request, methods=['POST']),
+    Route('/',home), Route('/roxy/{name}',kit_file), Route('/viewer.js',viewer_script), Route('/sheet.js',sheet_script), Route('/openapi.json',schema),
     Route('/health.js', lambda _: FileResponse(ROOT / 'pod/health.js', media_type='text/javascript')),
     Route('/health.css', lambda _: FileResponse(ROOT / 'pod/health.css', media_type='text/css')),
     Route('/ai/status',assistant,methods=['POST']), Route('/ai/turn',assistant,methods=['POST']),

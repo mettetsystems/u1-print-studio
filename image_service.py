@@ -52,6 +52,16 @@ ROOT = Path(__file__).resolve().parent
 MODEL, _ = image_profiles.resolve("auto")
 # One generate/load/unload at a time. A second POST gets 409.
 LOCK = threading.Lock()
+_CANCEL_LOCK = threading.Lock()
+
+
+def cancel_request(request_id):
+    with _CANCEL_LOCK:
+        if not request_id or request_id != STATE.get("request_id"):
+            return False
+        STATE["cancel"] = True
+        return True
+
 STATE = {
     "loaded": False,
     "busy": False,
@@ -978,7 +988,6 @@ def generate(prompt, dest, system=None, seed=42, lora="", scale=1.0, trigger="",
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    STATE["cancel"] = False
     text = str(prompt or "")
     cue = lora_trigger(trigger)
     if cue:
@@ -1097,8 +1106,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         if path == "/cancel":
-            STATE["cancel"] = True
-            self._send({"ok": True, "busy": STATE["busy"]})
+            matched = cancel_request(payload.get("request_id"))
+            self._send({"ok": matched, "busy": STATE["busy"]}, 200 if matched else 409)
             return
         if path not in {"/load", "/unload", "/offload", "/generate"}:
             self._send({"error": "Not found"}, 404)
@@ -1106,7 +1115,8 @@ class Handler(BaseHTTPRequestHandler):
         if not LOCK.acquire(blocking=False):
             self._send({"error": "Image endpoint is busy"}, 409)
             return
-        STATE["busy"] = True
+        with _CANCEL_LOCK:
+            STATE.update(busy=True, cancel=False, request_id=payload.get("request_id") if path == "/generate" else None)
         try:
             if path == "/load":
                 from gpu_coord import claim, release
@@ -1165,7 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
             STATE["busy"] = False
             self._send({"error": STATE["last_error"], **status()}, 503)
         finally:
-            STATE["busy"] = False
+            with _CANCEL_LOCK:
+                STATE.update(busy=False, cancel=False, request_id=None)
             LOCK.release()
 
     def log_message(self, *_args):

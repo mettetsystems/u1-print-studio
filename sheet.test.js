@@ -43,3 +43,71 @@ for(const plate of wide)for(const a of plate){
 assert.equal(packSheet([0,1].map(id=>({id,size:[250-2,126,5]})),0,0,0).length,2)
 assert.throws(()=>packSheet([{id:1,size:[249,249,1]}],0,0,0))
 assert.throws(()=>packSheet([{id:1,size:[180,180,1]}]))
+
+// Folder workflow uses the same Z-up placement and does not re-import earlier runs.
+const fs=require('node:fs')
+const path=require('node:path')
+const arrange=require('./plates.js')
+const folder=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'u1-plates-'))
+try {
+  assert.throws(()=>arrange(folder),/individual STL/)
+  for(const name of ['body','mate']){
+    fs.writeFileSync(path.join(folder,name+'.stl'),'solid test\nvertex 0 0 40\nvertex 150 150 40\nvertex 0 0 45\nendsolid test')
+  }
+  const first=arrange(folder)
+  assert.notEqual(first,arrange(folder))
+  const layout=JSON.parse(fs.readFileSync(path.join(first,'layout.json')))
+  assert.deepEqual(layout.map(p=>p.parts[0].name),['body.stl','mate.stl'])
+  for(const {file} of layout){
+    const output=readSTL(Uint8Array.from(fs.readFileSync(path.join(first,file))).buffer)
+    assert.ok(Math.abs(output.center[2]-2.5)<.001)
+  }
+  fs.writeFileSync(path.join(folder,'kit-assembly.stl'),'')
+  assert.throws(()=>arrange(folder),/assembly/)
+} finally {
+  fs.rmSync(folder,{recursive:true})
+}
+
+// Static balance on closed uniform solids, including a deliberately offset apex.
+const {plateBalance,bestBalance}=require('./sheet.js')
+function solid(vertices,faces){
+  const lines=faces.flat().map(i=>'vertex '+vertices[i].join(' '))
+  return readSTL(new TextEncoder().encode(['solid test',...lines,'endsolid test'].join('\n')).buffer)
+}
+const cubeFaces=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
+  [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]
+function box(w,h,z){
+  return solid([[0,0,0],[w,0,0],[w,h,0],[0,h,0],[0,0,z],[w,0,z],[w,h,z],[0,h,z]],cubeFaces)
+}
+const near=(a,b)=>assert.ok(Math.abs(a-b)<.001,a+' differs from '+b)
+const block=pose(box(10,20,10),0)
+assert.deepEqual(block.balance.warnings,[])
+near(block.area,200)
+near(block.balance.margin,5)
+near(block.balance.angle,45)
+const thin=box(2,10,100)
+assert.ok(pose(thin,0).balance.warnings.includes('Low tipping angle'))
+const better=bestBalance(thin,11,70)
+near(better.size[2],2)
+assert.deepEqual(better.balance.warnings,[])
+assert.equal(bestBalance(box(180,180,180),11,70),undefined)
+assert.ok(pose(box(.5,.5,.5),0).balance.warnings.includes('Small bed contact'))
+const tetra=solid([[0,0,0],[4,0,0],[0,4,0],[24,0,12]],[[0,2,1],[0,1,3],[1,2,3],[2,0,3]])
+const offset=pose(tetra,0)
+near(offset.area,8)
+near(offset.balance.com[0],7)
+near(offset.balance.com[1],1)
+near(offset.balance.com[2],3)
+assert.ok(offset.balance.margin<0&&offset.balance.warnings.length)
+assert.equal(offset.balance.angle,0)
+const turned=plateBalance({...offset,x:11,y:15,w:4,turn:1})
+turned.center_mm.forEach((v,i)=>near(v,[14,22,3][i]))
+assert.equal(pose(tetra,1).balance.angle,null)
+assert.equal(pose(mesh,0).balance.com,null)
+const pair=packSheet([0,1].map(id=>({...block,id,mesh:box(10,20,10)})))[0]
+assert.equal(pose(readSTL(plateSTL(pair)),0).balance.com,null)
+
+const dense=id=>({id,size:[10,10,10],mesh:{xyz:{length:9*1400000}}})
+assert.equal(packSheet([dense(1),dense(2)]).length,2)
+assert.throws(()=>packSheet([{...dense(1),mesh:{xyz:{length:9*2600001}}}]),/million triangles/)
+assert.equal(bestBalance(box(20,20,10),11,70,true,3).acrossLayers,0)

@@ -61,16 +61,14 @@ WORKDIR /app
 
 # CAD/MCP/LangGraph packages match setup-cad.sh plus graph checkpointing.
 # cad_tools.py --test and each MCP --test must pass at build time.
-# Copying lib-dynload .so files into /usr/lib/python3.11 covers FreeCAD's
-# interpreter looking beside the system prefix. inputs/outputs/data/models
-# are created so volume mounts have destinations.
+# Use Debian’s matching Python extensions for FreeCAD and keep the studio on /usr/local Python.
 RUN python -m pip install --upgrade pip \
     && python -m pip install \
         'cadquery>=2.5,<3' \
         'mcp>=1.9,<2' \
         starlette \
         uvicorn \
-        manifold3d \
+        'manifold3d>=4,<5' \
         trimesh \
         scipy \
         networkx \
@@ -91,7 +89,6 @@ RUN python vendor_assets.py image \
     && python pod/mcp_freecad.py --test \
     && python pod/mcp_orca.py --test \
     && python pod/mcp_photo.py --test \
-    && cp -n /usr/local/lib/python3.11/lib-dynload/*.so /usr/lib/python3.11/lib-dynload/ \
     && mkdir -p /app/inputs /app/outputs /app/data /models
 RUN python check_freecad_mcp.py
 

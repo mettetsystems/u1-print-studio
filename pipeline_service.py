@@ -155,13 +155,7 @@ class Scheduler:
                     return {"error": "Unknown job"}, 404
                 if action == "cancel" and key in self.active:
                     self.active[key].set()
-                    try:
-                        from urllib.request import Request, urlopen
-                        from mini_pipeline import image_endpoint
-                        urlopen(Request(image_endpoint() + "/cancel", data=b"{}", method="POST",
-                                        headers={"Content-Type": "application/json"}), timeout=2)
-                    except Exception as exc:
-                        logging.warning("Image cancel request failed: %s", exc)
+                    # The worker owns the request token. Queued jobs have no image to cancel.
                     return {"id": key, "state": "cancelling"}, 202
                 if key in self.active:
                     return {"error": "Job already running"}, 409

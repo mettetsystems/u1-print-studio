@@ -82,6 +82,8 @@ GROUPS = [
     ]},
     {"id": "joints", "title": "Joints", "note": "Geometry used when building joint drafts.", "fields": [
         _num("clearance", "Clearance (mm)", 0.25, 0.1, 0.6, 0.05, "Gap between moving joint surfaces."),
+        _num("density", "Solid density (g/cm³)", 1.24, 0.1, 10., 0.01, "Effective density for gravity and torque estimates."),
+        _num("holding_torque", "Holding capacity (N·mm)", 0, 0, 100000, 1, "Measured joint limit. Zero reports moments without judging capacity."),
         _num("build_faces", "Faces per part", 60000, 10000, 200000, 10000, "Triangle budget for each built part."),
     ]},
 ]

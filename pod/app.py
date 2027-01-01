@@ -1236,7 +1236,9 @@ async def project_joints(request: Request):
     job_id = request.path_params["id"]
     if not open_store().get_job(job_id):
         return JSONResponse({"error": "Unknown project"}, 404)
-    return JSONResponse({"plan": joint_plan.load_plan(job_id), "parts": len(joint_plan.source_parts(job_id)),
+    sources = joint_plan.source_parts(job_id)
+    return JSONResponse({"plan": joint_plan.load_plan(job_id), "parts": len(sources),
+                         "part_files": [part["file"] for part in sources],
                          "pending": joint_plan.needs_parts_draft(job_id)})
 
 
@@ -1368,12 +1370,20 @@ async def settings_save(request: Request):
     return JSONResponse(_settings_view())
 
 
-app = Starlette(routes=[
+async def plate_request(request):
+    import joint_plan  # adds the repo root
+    import plate_tools
+    return await plate_tools.web(request)
+
+
+app = Starlette(routes=[Route('/plate/{action}', plate_request, methods=['POST']),
+
     Route("/health.js", lambda _r: FileResponse(HERE / "health.js", media_type="text/javascript")),
     Route("/health.css", lambda _r: FileResponse(HERE / "health.css", media_type="text/css")),
     Route("/settings.js", lambda _r: Response((HERE / "settings.js").read_text(encoding="utf-8"), media_type="application/javascript", headers={"Cache-Control": "no-store"})),
     Route("/api/settings", settings_index),
     Route("/api/settings", settings_save, methods=["POST"]),
+    Route("/sheet.js", lambda _r: FileResponse(HERE.parent / "sheet.js", media_type="text/javascript")),
     Route("/joints.js", joints_script),
     Route("/joints/{kind}.svg", joint_icon),
     Route("/api/joints", joints_catalog),

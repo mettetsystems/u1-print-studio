@@ -10,6 +10,7 @@
 # opcodes), first_100_events (list of [line_number, truncated_line] for tool
 # changes, pauses, temperatures, positioning/extrusion mode and similar).
 import collections
+import math
 import hashlib
 import json
 import re
@@ -33,6 +34,13 @@ def inspect_file(path):
     counts = collections.Counter()
     events = []
     lines = 0
+    absolute = extrusion_absolute = True
+    unit = 1.
+    position = dict.fromkeys("XYZE", 0.)
+    tools, warnings = set(), set()
+    moves = 0
+    low, high = [float('inf')]*3, [float('-inf')]*3
+    params = re.compile(r'([XYZE])\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))')
     with open(path, 'rb') as stream:
         for lines, raw in enumerate(stream, 1):
             # Binary G-code (GCDE) and ZIP/3MF (PK) are not plain text.
@@ -49,6 +57,32 @@ def inspect_file(path):
                 continue
             op = match[1]
             counts[op] += 1
+            if op in ('G90', 'G91'):
+                absolute = op == 'G90'
+            elif op in ('M82', 'M83'):
+                extrusion_absolute = op == 'M82'
+            elif op in ('G20', 'G21'):
+                unit = 25.4 if op == 'G20' else 1.
+            elif op.startswith('T') and op[1:].isdigit():
+                tools.add(int(op[1:]))
+                if max(tools) > 3:
+                    warnings.add('Tool outside T0–T3')
+            elif op in ('G0','G00','G1','G01','G92'):
+                old = position.copy()
+                for axis, value in params.findall(line[match.end():]):
+                    relative = not (extrusion_absolute if axis == 'E' else absolute)
+                    position[axis] = float(value)*unit + (old[axis] if relative and op != 'G92' else 0)
+                    if not math.isfinite(position[axis]):
+                        raise ValueError('Nonfinite G-code coordinate')
+                    if op == 'G92' and axis != 'E':
+                        warnings.add('Coordinate reset requires preview')
+                if op != 'G92' and position['E'] > old['E'] and any(position[k]!=old[k] for k in 'XYZ'):
+                    moves += 1
+                    for i, k in enumerate('XYZ'):
+                        low[i] = min(low[i], old[k], position[k])
+                        high[i] = max(high[i], old[k], position[k])
+            elif op.startswith('G') or not op.startswith('M'):
+                warnings.add('Homing, arcs or macros may change unmodeled motion')
             # Cap the event list at 100 so a long print does not flood the UI.
             # Only tool changes, pauses, heater waits, speed/flow overrides,
             # absolute/relative modes and extrusion modes are recorded.
@@ -56,7 +90,12 @@ def inspect_file(path):
                 'M0','M1','M25','M600','M104','M109','M140','M190','M220','M221',
                 'G90','G91','M82','M83','PAUSE','RESUME'}):
                 events.append([lines,line[:160]])
-    return dict(lines=lines,sha256=digest.hexdigest(),counts=counts,first_100_events=events)
+    if not moves:
+        warnings.add('No linear extrusion moves detected')
+    elif min(low) < -.001 or max(high) > 270.001:
+        warnings.add('Extrusion outside nominal U1 envelope')
+    return dict(extrusion_moves=moves, tools=sorted(tools), extrusion_bounds_mm=[low,high] if moves else None,
+                warnings=sorted(warnings), preview_required=True, lines=lines,sha256=digest.hexdigest(),counts=counts,first_100_events=events)
 
 
 if __name__ == '__main__':
