@@ -25,6 +25,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
+from uuid import uuid4
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
@@ -46,7 +48,9 @@ def catalog():
 
     Each joint row is the catalog dict plus an icon URL /joints/<id>.svg.
     """
+    import frame_profiles
     return {
+        "frame_profiles": frame_profiles.catalog(),
         "joints": [{**j, "icon": f"/joints/{j['id']}.svg"} for j in jc.JOINTS],
         "families": list(jc.FAMILIES),
         "groups": jc.GROUPS,
@@ -93,13 +97,30 @@ def _geometry(job):
 
 # ---------------------------------------------------------------- persistence
 
+def _identify(plan):
+    for i, obj in enumerate(plan["objects"]):
+        obj.setdefault("id", f"body-{i+1}")
+    if plan.get("mode") == "parts" and plan.get("family") == "humanoid":
+        for e in plan["joints"]:
+            if e.get("source") != "draft" or not e.get("child"):
+                continue
+            role = e["name"].rsplit(" ", 1)[-1]
+            parents = {"waist": ("torso", "chest", "abdomen"), "torso": ("abdomen", "torso"),
+                       "neck": ("chest", "torso"), "shoulder": ("chest", "torso"),
+                       "hip": ("pelvis", "torso"), "knee": ("thigh", "thighs"),
+                       "elbow": ("upper arm", "upper arms")}
+            if role in parents and not e["object"].endswith(parents[role]):
+                e["review"] = f"Check {e['name']} parent ({e['object']}) before building"
+    return plan
+
+
 def load_plan(job_id):
     """Read joint_plan.json for a project, or None if missing or invalid JSON."""
     path = job_dir(job_id) / PLAN_FILE
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _identify(json.loads(path.read_text(encoding="utf-8")))
     except json.JSONDecodeError:
         return None
 
@@ -117,7 +138,7 @@ def _folder(job_id):
     return folder, base.name
 
 
-def save_plan(job_id, plan, render=True):
+def save_plan(job_id, plan, render=True, strict=False):
     """Optionally render a new preview STL, then write the plan to disk and memory.
 
     If the next revision filename already exists, revision is bumped until a
@@ -126,6 +147,7 @@ def save_plan(job_id, plan, render=True):
     records a decision in the project memory store.
     """
     folder, slug = _folder(job_id)
+    _identify(plan)
     if render:
         out = folder / f"{slug}-joints-{plan['revision']:02d}.stl"
         # Revision is zero-padded to two digits. If that preview already
@@ -136,15 +158,23 @@ def save_plan(job_id, plan, render=True):
             out = folder / f"{slug}-joints-{plan['revision']:02d}.stl"
         try:
             drawn = _geometry({"op": "render", "plan": plan, "out": str(out)})
+            plan["joints"] = drawn.get("joints", plan["joints"])
             plan["preview"] = _rel(out)
             plan["scene"] = drawn.get("scene", [])
             plan["notes"] = plan.get("prep_notes", []) + drawn.get("notes", [])
             plan.setdefault("frames", {})[plan["preview"]] = {"object": "", "shift": [0, 0, 0]}
             plan.pop("preview_error", None)
         except Exception as exc:
+            if strict:
+                raise
+            plan.pop("preview", None)
+            plan["scene"] = []
             plan["preview_error"] = str(exc)[:300]
     text = json.dumps(plan, indent=2) + "\n"
-    (job_dir(job_id) / PLAN_FILE).write_text(text, encoding="utf-8")
+    path = job_dir(job_id) / PLAN_FILE
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as temp:
+        temp.write(text)
+    os.replace(temp.name, path)
     (folder / f"{slug}-joint-plan.json").write_text(text, encoding="utf-8")
     store = open_store()
     store.write(job_id, "decision", "joint_plan", f"{plan['family']} {plan['body_plan']} joint draft r{plan['revision']} with {len(plan['joints'])} joints", exact=True)
@@ -223,6 +253,35 @@ def _check_stl(rel):
     if target.suffix.lower() != ".stl":
         raise ValueError("Choose an STL file")
     return _rel(target)
+
+
+def fit_character(job_id, model, preset="auto", armored=False, height=177.8, up="auto"):
+    """Publish one complete conversion without altering the source or joint draft."""
+    from frame_profiles import SHAPES
+    if (preset != "auto" and preset not in SHAPES) or type(armored) is not bool:
+        raise ValueError("Invalid subframe selection")
+    if up not in ("auto","Z","Y") or not 150 <= float(height) <= 240:
+        raise ValueError("Use 150–240 mm and Auto, Y or Z up")
+    source=project_root()/_check_stl(model)
+    base=ensure_project_outputs(job_id)
+    dest=base/("character-"+uuid4().hex[:12])
+    with tempfile.TemporaryDirectory(dir=base,prefix=".fit-") as tmp:
+        folder=Path(tmp)/"kit"
+        folder.mkdir()
+        result=_geometry(dict(op="character",source=str(source),out=str(folder),
+                              options=dict(preset=preset,armored=armored,height=float(height),up=up)))
+        with zipfile.ZipFile(folder/"character.zip","w",zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(folder.rglob("*")):
+                if path.is_file() and path.suffix not in {".zip",".pyc"}:
+                    archive.write(path,path.relative_to(folder))
+        folder.rename(dest)
+    warnings=result["warnings"]
+    return dict(preview=_rel(dest/"assembly.stl"),report=_rel(dest/"fit.json"),
+                archive=_rel(dest/"character.zip"),warnings=warnings,
+                message=f"{result['preset']} {'armored' if armored else 'standard'} · "
+                        f"{len(result['parts'])} parts · {len(result['joints'])} joints. "
+                        + ("Review fit warnings before printing. " if warnings else "Sampled motion clear. ")
+                        + "Prototype. Test clip retention physically.")
 
 
 def _fit(job_id, plan, parts, key, turn=False, split=""):
@@ -374,59 +433,40 @@ def ensure_draft(job_id, prompt=""):
 SPLIT_RE = re.compile(r"\b(split|separate|unpair|un-pair|break apart|divide)\b", re.I)
 
 
+def _geometry_edit(job_id, plan, edit):
+    folder, _ = _folder(job_id)
+    dest = Path(tempfile.mkdtemp(prefix="edit-", dir=folder))
+    return _geometry({"op": "editor", "plan": plan, "edit": edit, "out": str(dest)})
+
+
 def split_object(job_id, plan, name):
-    """Separate the pieces inside one part and refit the draft, keeping the user's choices."""
-    # Rebuilds a fresh template, refits with split=<part>, then copies user
-    # seam choices keyed by the unordered pair of part ids. Pins and other
-    # non-seam entries are moved onto the new object names, or onto the
-    # nearest object if the pin's original object disappeared.
-    # Only objects that still carry a part id can be split; template
-    # blockouts and separate pin STLs are rejected.
-    target = next((o for o in plan["objects"] if o["name"] == name), None)
-    if not target or not target.get("part"):
-        raise ValueError("Name a part from the draft to split")
-    parts = [{"name": o["part"], "file": o["file"]} for o in plan["objects"] if o.get("part")]
-    fresh = jc.draft_plan(plan.get("description", ""), plan["family"])
-    # Drop the previous ". Fitted to N parts" suffix so the new fit can append
-    # its own count without stacking.
-    fresh["reason"] = plan["reason"].split(". Fitted to")[0]
-    _fit(job_id, fresh, parts, plan.get("source") or "parts", split=target["part"])
-    old_part = {o["name"]: o.get("part") for o in plan["objects"]}
-    new_name = {o["part"]: o["name"] for o in fresh["objects"]}
-    # User seam edits are keyed by the unordered pair of part ids, not object
-    # names, because split renames the pieces.
-    kept = {frozenset((old_part.get(e["object"]), old_part.get(e["child"]))): e
-            for e in plan["joints"] if e.get("contact_mm") and e["source"] == "user"}
-    for e in fresh["joints"]:
-        pair = frozenset(o["part"] for o in fresh["objects"] if o["name"] in (e["object"], e["child"]))
-        if pair in kept:
-            e.update(joint=kept[pair]["joint"], size_mm=kept[pair]["size_mm"], source="user")
-    for e in plan["joints"]:
-        if e.get("contact_mm"):
-            continue
-        moved = new_name.get(old_part.get(e["object"]))
-        if not moved and e.get("pin_mm"):
-            moved = _nearest(fresh["objects"], e["pin_mm"])["name"]
-        if moved:
-            fresh["joints"].append({**e, "id": f"j{jc.next_index(fresh)}", "object": moved})
-    # Keep source, guidance history, pin/build counters. Drop per-object
-    # frames because object names changed; assembly-level frames stay.
-    fresh.update(source=plan.get("source"), revision=plan["revision"], guidance=plan.get("guidance", []),
-                 pins=plan.get("pins", 0), builds=plan.get("builds", 0),
-                 frames={k: v for k, v in (plan.get("frames") or {}).items() if not v.get("object")})
-    made = [o["name"] for o in fresh["objects"] if o["part"] not in old_part.values()]
-    return fresh, f"Split {name} into {', '.join(made)} and refitted the joints"
+    """Separate components without rerunning anatomical inference."""
+    target = next((o for o in plan["objects"] if o["name"] == name and o.get("file")), None)
+    if not target:
+        raise ValueError("Name a mesh from the draft to split")
+    return _geometry_edit(job_id, plan, {"op": "split", "id": target["id"]}), f"Split {name}"
 
 
-def _commit(job_id, plan, note=""):
-    """Bump revision, drop the built-file list, optionally append guidance, save."""
+def _snapshot(job_id, plan):
+    folder = job_dir(job_id) / "draft-history"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"{plan['revision']}.json"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    return plan["revision"]
+
+
+def _commit(job_id, plan, note="", history=True):
+    """Keep bounded revision references, never embed previous meshes or recursive plans."""
+    old = load_plan(job_id)
+    if history and old:
+        plan["undo"] = [*old.get("undo", []), _snapshot(job_id, old)][-30:]
+        plan["redo"] = []
     plan["revision"] = plan.get("revision", 1) + 1
-    plan.pop("built", None)
-    plan.pop("print_parts", None)
-    plan.pop("fit", None)
+    for key in ("built", "print_parts", "fit"):
+        plan.pop(key, None)
     if note:
         plan["guidance"] = (plan.get("guidance") or [])[-19:] + [note]
-    return save_plan(job_id, plan)
+    return save_plan(job_id, plan, strict=True)
 
 
 def _require(job_id):
@@ -440,7 +480,32 @@ def _require(job_id):
 def edit_plan(job_id, edit):
     """Apply one structured edit (including split) and save. Returns (plan, [change])."""
     plan = _require(job_id)
-    if edit.get("op") == "split":
+    op = edit.get("op")
+    if edit.get("revision", plan["revision"]) != plan["revision"]:
+        raise ValueError("This draft changed. Reload it before applying the edit.")
+    if op == "reopen":
+        return save_plan(job_id, plan, strict=True), ["Reopened editable draft"]
+    if op in ("undo", "redo"):
+        opposite = "redo" if op == "undo" else "undo"
+        stack = plan.get(op, [])
+        if not stack:
+            raise ValueError("No further revisions")
+        path = job_dir(job_id) / "draft-history" / f"{int(stack[-1])}.json"
+        restored = json.loads(path.read_text(encoding="utf-8"))
+        restored[op] = stack[:-1]
+        restored[opposite] = [*plan.get(opposite, []), _snapshot(job_id, plan)]
+        restored.update(revision=plan["revision"], builds=plan.get("builds", 0))
+        return _commit(job_id, restored, history=False), [op.capitalize()]
+    if op in ("plane", "transform", "joint_transform", "frame"):
+        if plan.get("mode") != "parts":
+            raise ValueError("Open a parts draft to edit a mesh")
+        changed = _geometry_edit(job_id, plan, edit)
+        if op == "frame":
+            plan["frame_prototype"] = changed
+            save_plan(job_id, plan, render=False)
+            return plan, ["Frame prototype exported. Check the alignment and fit report."]
+        return _commit(job_id, changed), ["Saved " + op.replace("_", " ")]
+    if op == "split":
         plan, change = split_object(job_id, plan, edit.get("object"))
         return _commit(job_id, plan), [change]
     change = jc.apply_edit(plan, edit)
@@ -756,7 +821,7 @@ def draft_message(plan):
     if plan.get("source"):
         pairs = sum(1 for e in plan["joints"] if e.get("mirror"))
         odd = [o["name"] for o in plan["objects"] if o.get("pieces", 1) > 1 and not o.get("paired")]
-        text = f"First joint draft: {count} joints fitted between the PartCrafter parts for {article} {plan['family']} figure."
+        text = f"First joint draft: {count} joints added as separate parts on the PartCrafter figure for {article} {plan['family']} figure. Move them into place, then bond them in Blender or FreeCAD."
         if pairs:
             text += f" {pairs} of them cover mirrored pairs, so one change applies to both sides."
         if odd:

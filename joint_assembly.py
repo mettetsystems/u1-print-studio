@@ -385,14 +385,14 @@ def part_solid(path, turn=False, target=60000):
     if solid is None:
         return None
     pieces = solid.decompose()
-    if len(pieces) > 1:
+    if target and len(pieces) > 1:
         # Drop specks left by reconstruction.
         # 2% of the largest volume: reconstruction dust, not a second body.
         biggest = max(p.volume() for p in pieces)
         keep = [p for p in pieces if p.volume() > biggest * 0.02]
         if len(keep) < len(pieces):
             solid = union(*keep)
-    if solid.num_tri() > target:
+    if target and solid.num_tri() > target:
         # Start tolerance at longest extent / 1500. Each failed pass multiplies
         # by 1.8, up to 8 tries, so a dense scan can still land under target.
         tol = float(max(mesh.extents)) / 1500
@@ -423,7 +423,42 @@ def _zrange(solid):
     return b[2], b[5]
 
 
-def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=None):
+def joint_origin(kind, point, axis, size, clearance=0.25, recessed=False):
+    """World origin and axis that seat a catalog joint across a seam."""
+    j = jb.build_joint(kind, size, clearance)
+    mates = list(j["mates"])
+    s = size / 10.0
+    pieces = [p for p in [j["male"], *mates] if p is not None]
+    if not pieces:
+        return np.asarray(point, float), _unit(axis), j
+    top = max(_zrange(p)[1] for p in pieces)
+    low = min([0.0] + [_zrange(p)[0] for p in mates])
+    child_piece = mates[CHILD_PIECE.get(kind, 0)] if mates else None
+    work_top = _zrange(child_piece)[0] + 0.45 * (_zrange(child_piece)[1] - _zrange(child_piece)[0]) if child_piece is not None else top * 0.6
+    if kind in ("disc_hinge", "t_crotch", "c_clip", "living_hinge", "magnet"):
+        work_top = {"disc_hinge": 9, "t_crotch": 4, "c_clip": 10, "living_hinge": 5, "magnet": 0}[kind] * s
+    offset = -(max(low, -2 * s) + work_top) / 2 if kind != "magnet" else 0.0
+    if recessed:
+        offset = -4.5 * s
+    axis = _unit(axis)
+    return np.asarray(point, float) + axis * offset, axis, j
+
+
+def placed_pieces(kind, point, axis, size, clearance=0.25, recessed=False, x_hint=None, surface=False):
+    """Place every joint piece at the seam without cutting or bonding the parts."""
+    if surface:
+        joint = jb.build_joint(kind, size, clearance)
+        return [to_mesh(place(p, point, axis, x_hint)) for p in [joint["male"], *joint["mates"]] if p is not None]
+    if kind == "living_hinge":
+        scale = size / 10
+        direction = _unit(axis)
+        web = place(jb.build_joint(kind, size, clearance)["male"], np.asarray(point) - 2.5 * scale * direction, direction, x_hint)
+        return [to_mesh(web)]
+    origin, direction, joint = joint_origin(kind, point, axis, size, clearance, recessed)
+    return [to_mesh(place(piece, origin, direction, x_hint)) for piece in [joint["male"], *joint["mates"]] if piece is not None]
+
+
+def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=None, recessed=False, x_hint=None):
     """Return (parent, child, loose_hardware) with the joint seated across the seam."""
     # Inputs: two Manifold solids, catalog id, seam point mm, axis, size mm,
     #   clearance mm. Outputs: updated parent/child solids and loose mates
@@ -432,16 +467,16 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
     #   place() maps that +Z onto axis and the origin onto point+axis*offset.
     # s = size/10 converts unit-frame millimetres (builders assume size 10)
     # into world millimetres after build_joint has already scaled the solids.
-    j = jb.build_joint(kind, size, clearance)
+    origin, axis, j = joint_origin(kind, point, axis, size, clearance, recessed)
     if kind == "living_hinge":
         # Split the flexure at its midplane for analysis only. Each end
         # must be attached to its own stock. Reunite them for printing.
         scale = size/10
         direction = _unit(axis)
-        web = place(j["male"], np.asarray(point)-2.5*scale*direction, direction)
+        web = place(j["male"], np.asarray(point)-2.5*scale*direction, direction, x_hint)
         split = float(np.dot(point, direction))
         plus, minus = web.split_by_plane(direction, split)
-        pocket = place(jb.box(-6, 6, -4, 4, -1.5, 1.5).scale(scale), point, direction)
+        pocket = place(jb.box(-6, 6, -4, 4, -1.5, 1.5).scale(scale), point, direction, x_hint)
         a, b = parent-pocket, child-pocket
         if placement is not None:
             placement["flexure"] = True
@@ -453,7 +488,6 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
     s = size / 10.0
     pieces = [p for p in [j["male"], *mates] if p is not None]
     top = max(_zrange(p)[1] for p in pieces)
-    low = min([0.0] + [_zrange(p)[0] for p in mates])
     # CHILD_PIECE names which mate is fused to the child. Unlisted kinds
     # fuse mates[0]. living_hinge has an empty mates list, so child_piece
     # stays None and the later branch unions male onto the child instead.
@@ -466,15 +500,9 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
         # These builders have a known working height in the 10 mm frame.
         # Magnet uses 0 so the pockets sit on the mating faces.
         work_top = {"disc_hinge": 9, "t_crotch": 4, "c_clip": 10, "living_hinge": 5, "magnet": 0}[kind] * s
-    # Offset shifts the unit origin so the working length straddles the
-    # seam. low is floored at -2*s so a deeply buried neck does not pull
-    # the joint too far into the parent. Magnet stays on the seam (offset 0).
-    offset = -(max(low, -2 * s) + work_top) / 2 if kind != "magnet" else 0.0
-    axis = _unit(axis)
-    origin = np.asarray(point, float) + axis * offset
     if placement is not None:
         # Bearing offsets match the unit-frame builders in joint_build.build_unit.
-        local = jb.frame(origin, axis)
+        local = jb.frame(origin, axis, x_hint)
         cross_pin = {"hinge": 4.5, "disc_hinge": 4.5, "rocker": 4, "ratchet": 5}
         if kind in cross_pin:
             placement["motion_axis"] = local[:, 0].tolist()
@@ -486,7 +514,7 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
             placement["pivot_mm"] = (origin + axis * (5*s)).tolist()
         elif kind == "dovetail":
             placement["motion_axis"] = local[:, 1].tolist()
-    put = lambda m: place(m, origin, axis)
+    put = lambda m: place(m, origin, axis, x_hint)
     # Pocket radius 0.75*size is wider than the hardware so the parts can swing.
     radius = size * 0.75
 
@@ -496,6 +524,8 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
         # at least 2*s. Bosses of radius 0.42*size and length 3.5*s restore
         # material behind the pocket on both sides.
         z0, z1 = 0.0, max(work_top * 0.8, 2 * s)
+        if recessed and kind == "hinge":
+            z1 = 8*s + clearance
         pocket = put(cyl(radius, z0, z1))
         parent, child = parent - pocket, child - pocket
         # Solid bosses guarantee material on both sides of the pocket.
@@ -519,6 +549,8 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
         # Clear the child's material wherever the parent's hardware and loose links travel.
         # _grow is a six-direction offset by clearance, not a true Minkowski sum.
         blocker = union(*[_grow(p, clearance) for p in hardware]) if hardware else None
+        if recessed and kind == "ball":
+            blocker = blocker + jb.ball(3.5*s + clearance, z=4.5*s)
         if blocker is not None:
             child = child - put(blocker)
         if kind == "disc_hinge":
@@ -529,6 +561,12 @@ def fit_joint(parent, child, kind, point, axis, size, clearance=0.25, placement=
             # Loose barbell or plug also needs running clearance in the parent.
             parent = parent - put(_grow(mates[0], clearance))
         parent = parent - put(_grow(child_piece, clearance))
+    if recessed and kind == "hinge":
+        # Leave an insertion bore on the pin head side.
+        length = sum(np.linalg.norm(np.subtract(m.bounding_box()[3:], m.bounding_box()[:3]))
+                     for m in (parent, child))
+        bore = put(jb.xcyl(1.92*s + clearance, 3.8*s, length, z=4.5*s))
+        parent, child = parent - bore, child - bore
     loose = [put(m) for m in mates]
     return _main(parent), _main(child), loose
 
@@ -555,7 +593,7 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
     solids, open_meshes, hardware, notes = {}, {}, {n: [] for n in objs}, []
     for n, o in objs.items():
         path = Path(root) / o["file"]
-        solid = part_solid(path, target=target)
+        solid = part_solid(path, target=0 if o.get("edited_mesh") else target)
         if solid is None:
             open_meshes[n] = jb.load(path)
             notes.append(f"{n} is not a closed solid, so its joints were left off")
@@ -580,6 +618,17 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
                 if placements is not None:
                     placements.setdefault(e["id"], []).append(record)
                 try:
+                    size = site.get("size_mm") or e.get("size_mm") or e.get("auto_mm") or jb.auto_size(objs[a]["size"])
+                    record["size_mm"] = size
+                    if e.get("review"):
+                        raise ValueError(e["review"])
+                    if jb.torso_joint(e):
+                        seat = joint_placement.torso_seat(original[a], original[b], at, heading, size,
+                            clearance, bool(e.get("size_mm")), e.get("source") == "user" or site.get("adjusted"))
+                        if not seat:
+                            raise ValueError("insufficient torso stock")
+                        at, size = seat
+                        record.update(contact_mm=at, size_mm=size)
                     if placements is not None:
                         auto = (e.get("source") == "draft" and not e.get("pin_mm")
                                 and not site.get("pin_mm") and not site.get("adjusted"))
@@ -589,7 +638,8 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
                         if "invalid_frame" in record["issues"]:
                             continue
                     pa, pb, loose = joint_cache.fitted(fit_joint, solids[a], solids[b], e["joint"], at, heading, size,
-                                              max(clearance, e.get("fit_clearance", clearance)), record)
+                                              max(clearance, e.get("fit_clearance", clearance)), record,
+                                              recessed=bool(jb.torso_joint(e)), x_hint=site.get("x_axis"))
                     if pa.is_empty() or pb.is_empty():
                         raise ValueError("empty result")
                     solids[a], solids[b] = pa, pb
@@ -602,17 +652,17 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
         # pin_mm is already in draft millimetres. Otherwise surface_anchor
         # finds the named face of the current solid mesh.
         mesh = to_mesh(solids[a])
-        d = jb.direction_vector(e["cardinal"], e["vertical"])
+        d = e.get("axis") or jb.direction_vector(e["cardinal"], e["vertical"])
         at = np.asarray(e["pin_mm"], float) if e.get("pin_mm") else jb.surface_anchor(mesh, e["cardinal"], e["vertical"])
         if e["kind"] == "object":
             solids[a] = solids[a] + place(jb.accessory(e.get("add", ""), size), at, d)
             continue
         j = jb.build_joint(e["joint"], size, clearance)
         if j["cut"] is not None:
-            solids[a] = solids[a] - place(j["cut"], at, d)
+            solids[a] = solids[a] - place(j["cut"], at, d, e.get("x_axis"))
         if j["male"] is not None:
-            solids[a] = solids[a] + place(j["male"], at, d)
-        hardware[a] += [to_mesh(place(m, at, d)) for m in j["mates"]]
+            solids[a] = solids[a] + place(j["male"], at, d, e.get("x_axis"))
+        hardware[a] += [to_mesh(place(m, at, d, e.get("x_axis"))) for m in j["mates"]]
     bodies = {n: to_mesh(s) for n, s in solids.items()}
     bodies.update(open_meshes)
     return bodies, hardware, notes

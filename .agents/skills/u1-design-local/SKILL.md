@@ -1,6 +1,6 @@
 ---
 name: u1-design-local
-description: Design printable Snapmaker U1 models on a disconnected local pod. Use for humans, humanoids, action figures, character kits and the HUMANOID shortcut, Blender sculpting, parametric CAD joints, CadQuery or FreeCAD parts, mechanical splits, infill and support comparisons, or text G-code review and editing. Excludes printer control.
+description: Design printable Snapmaker U1 models on a disconnected local pod. Use for humans, humanoids, action figures, character kits, STL subframe fitting, removable panels and the HUMANOID shortcut, Blender sculpting, parametric CAD joints, CadQuery or FreeCAD parts, mechanical splits, infill and support comparisons, or text G-code review and editing. Excludes printer control.
 ---
 
 Work from the U1 Print Studio project root inside this pod. Keep output local. Never submit a print. Record units, critical dimensions, intended motion and load direction. Ask for missing mating dimensions before claiming fit.
@@ -26,6 +26,8 @@ Work from the U1 Print Studio project root inside this pod. Keep output local. N
 
 ## Human and humanoid trigger
 
+For character STL fitting, a selected subframe or snap-on shells, follow **Fit a character to a subframe** in the figure workflow before generation or a generic joint draft. Reuse the selected mesh and frame across revisions.
+
 For `HUMANOID` or a request to create or revise a printable human, humanoid, anthropomorphic character or human-shaped action figure, read `.agents/skills/u1-design/humanoid.md` before asking questions or choosing tools. Recognize these subjects in supplied references too. Keep the workflow active for edits to that figure. Apply it only to the character in a mixed kit. Incidental people, isolated mechanical parts, plate layout and slicer questions do not trigger a character build.
 
 ## Viewer markup
@@ -43,9 +45,9 @@ The model viewer lets the user select a part or region, tag it, preview a manual
 ## Joint catalog and articulation drafts
 
 - `list_joints` returns the shared joint catalog. Use its names with the user.
-- For an articulated figure, start with a best-effort draft from `joint_draft` (action `create`). It infers a humanoid, mechanical or animorphic body plan. Present it briefly and invite changes.
+- For conventional articulation without a subframe, start with a best-effort draft from `joint_draft` (action `create`). It infers a humanoid, mechanical or animorphic body plan. Present it briefly and invite changes.
 - Apply later guidance with `joint_draft` action `guide` and keep the user's earlier choices. Use action `build` to write jointed objects.
-- PartCrafter supplies plain parts. The first joint draft is fitted to them automatically. Each part stays whole, and a mirrored pair shares one joint entry for both sides. Split a part only when the user asks, with `joint_draft` guide text "split <part>".
+- In conventional PartCrafter joint drafts only, the first draft fits the generated parts automatically. Each part stays whole, and a mirrored pair shares one joint entry for both sides. Split a part only when the user asks, with `joint_draft` guide text "split <part>".
 - The user can drop several pins on a model and apply them in one pass. Pinned joints are exact locations. Keep them. Carry out every pinned note in the same turn, working on the named part file at the given coordinates.
 - Use `add_joint` to attach one catalog joint to an end of an existing STL. Catalog joints are prototypes, so recommend a fit coupon.
 - Read the fit result returned by `joint_draft` action `build`. The studio can revise automatic joints within the shared part count budget. Report remaining failures and incomplete checks.
@@ -59,7 +61,7 @@ The local LangGraph controller owns the job stages: prepare, route, ask, code-3d
 Read the live GPU route before modeling. The route is `code-3d` or `text-image-3d`.
 
 - If the route is `code-3d`, use the foundational model's code-to-3D ability. Author CadQuery, Blender or FreeCAD from the brief, run the installed local tools, and keep editable source. Do not start the GPU image pipeline.
-- If the route is `text-image-3d`, collaborate with the user on a Flux draft. Make an initial best-guess brief from the job artifacts, generate the image, and stop for review. Simple redraft keeps Flux loaded and applies the feedback, using image-to-image when a draft is selected. Full redraft wakes Qwen, revises the Flux brief, and generates again. Wait for the current draft to finish before sending another redraft. After the user approves a selected image, reconstruct the mesh with TripoSR and stop so the mesh can be inspected in the model viewer. Continue to PartCrafter only after the user reviews that mesh. Raising mesh detail and generating 3D again writes a new preview STL for that detail. Keep the generated image, mesh, parts and joint files.
+- If the route is `text-image-3d`, collaborate with the user on a Flux draft. Make an initial best-guess brief from the job artifacts, generate the image, and stop for review. Simple redraft keeps Flux loaded and applies the feedback, using image-to-image when a draft is selected. Full redraft wakes Qwen, revises the Flux brief, and generates again. Wait for the current draft to finish before sending another redraft. After the user approves a selected image, reconstruct the mesh with TripoSR and stop so the mesh can be inspected in the model viewer. For frame fitting, use the reviewed sculpt directly when suitable. Continue to PartCrafter only after mesh review when requested or useful for source geometry. Raising mesh detail and generating 3D again writes a new preview STL for that detail. Keep the generated image, mesh, parts and joint files.
 - The GPU coordinator keeps Qwen, Flux and PartCrafter from occupying the 5090 together. Chat uses Qwen. A Flux draft or PartCrafter stage sleeps Qwen first, then restores it for the next reply.
 - Developer mode uses Qwen2.5-7B-Instruct and smaller Flux drafts so the studio can stay in memory while the pod image is rebuilt.
 - Honor the Flux LoRA selected for the current project. Genre or style LoRAs stay in `inputs/loras` as local `.safetensors` files. Do not download a LoRA. If a selected LoRA is missing, say so and keep the draft on base Flux only after the user clears the selection.

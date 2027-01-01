@@ -95,6 +95,17 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 /* Extra [hidden] rules beat later display:grid/flex on the joint pane, pin box and pin button. */
 #jointPane[hidden],#jointWork[hidden],#pinBox[hidden],#pinMode[hidden]{display:none}
 #viewWrap{position:relative}
+#studioEdit{background:#f1f5ed;border-radius:10px;padding:10px;color:#173330}
+#studioEdit[hidden],#studioEdit [hidden]{display:none}
+#studioEdit summary{padding:3px}
+.editRow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.editRow label{display:flex;align-items:center;gap:4px;font-size:12px;margin:0}
+.editRow input,.editRow select,.editRow button{width:auto;max-width:100%;margin:0;padding:5px 7px;font-size:13px}
+.editRow input[type=number]{width:76px}
+#edTarget{flex:1;min-width:110px}
+#edApply{background:#173330;color:white}
+#edStatus{font-size:12px;margin-top:6px;overflow-wrap:anywhere}
+#edStatus a{margin-right:8px;color:#176750}
 /* pointer-events:none lets clicks pass through the overlay onto the canvas that owns hit testing. */
 .pinLayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #modelView.pinning{cursor:crosshair}
@@ -125,11 +136,18 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 #jointDetail{display:flex;gap:10px;align-items:center;margin:8px 0;min-height:40px}
 #jointDetail img{width:84px;margin:0}
 #jointRows{max-height:340px;overflow:auto;margin:6px 0}
-.jointRow{display:grid;grid-template-columns:36px 1.3fr 1.5fr 1fr .8fr 26px;gap:4px;align-items:center;padding:2px;border-bottom:1px solid #edf0ec;font-size:12px}
+.jointRow{display:grid;grid-template-columns:36px minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.9fr) minmax(0,.7fr) 108px 26px;gap:4px;align-items:center;padding:2px;border-bottom:1px solid #edf0ec;font-size:12px}
 .jointRow.edited{background:#f3fbe2}
 .jointRow img{width:36px;margin:0}.jointRow i{text-align:center;font-style:normal;font-weight:bold}
-.jointRow select{margin:0;padding:3px 2px;font-size:12px;min-width:0}
+.jointRow select,.jointRow input{margin:0;padding:3px 2px;font-size:12px;min-width:0}
 .jointRow button{margin:0;padding:2px;background:#e8ece6}
+.jointSize{display:flex;gap:2px;align-items:center}
+.jointSize button{width:22px;flex:0;padding:2px 0}
+.jointSize input{width:46px;flex:1}
+.jointMove{grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;padding:2px 0 4px}
+.jointMove label{display:flex;gap:2px;align-items:center;margin:0;font-weight:700}
+.jointMove button{width:22px}
+.jointMove input{width:58px}
 .jointName small{display:block;color:#5b6f6b}
 #jointOut{max-height:120px;overflow:auto}
 #viewButtons button{margin:4px 0;padding:4px}
@@ -143,7 +161,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:600}
 #jointRows{max-height:280px}
 #viewButtons{margin:6px 0}
 .pair>label{min-width:0}
-@media(max-width:860px){.workspace,#imageBody{grid-template-columns:1fr}#cadWorkspace .col:last-child{position:static}.jointRow{grid-template-columns:36px 1fr 1fr}main,header{padding:8px}#statusbar{flex-wrap:wrap}}
+@media(max-width:860px){.workspace,#imageBody{grid-template-columns:1fr}#cadWorkspace .col:last-child{position:static}.jointRow{grid-template-columns:36px 1fr 1fr}.jointSize{grid-column:2 / span 2}main,header{padding:8px}#statusbar{flex-wrap:wrap}}
 /* ---- Generation settings drawer. */
 #settingsOpen{margin-left:auto}#settingsOpen+#mode{margin-left:0}
 #settings{position:fixed;inset:0 0 0 auto;margin:0;width:min(440px,100vw);height:100vh;max-height:100vh;max-width:100vw;border:0;padding:0;background:#f3f4ef;color:#173330;box-shadow:-8px 0 30px rgba(0,0,0,.25)}
@@ -297,7 +315,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
         <div id="jointRows"></div>
         <div id="jointSplit" hidden></div>
         <label for="jointText">Your guidance</label>
-        <textarea id="jointText" placeholder="The north end of chest needs a ratchet joint, while the east side needs a shield added"></textarea>
+        <textarea id="jointText" placeholder="Move the chest joint 2 mm along +Y, or add a ratchet on the +X side"></textarea>
         <button type="button" id="jointGuide">Apply guidance</button>
         <div class="pair">
           <button type="button" id="jointShow">Show draft</button>
@@ -316,10 +334,9 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
       <div id="jointDetail"></div>
       <div class="pair">
         <label>Object<select id="jointObject"><option value="">Create a draft first</option></select></label>
-        <label>Direction<select id="jointDir"></select></label>
+        <label>Axis<select id="jointAxis"></select></label>
       </div>
       <div class="pair">
-        <label>Vertical<select id="jointVert"></select></label>
         <label>Size mm<input id="jointSize" type="number" min="3" max="60" step="0.5" placeholder="auto"></label>
       </div>
       <div class="pair">
@@ -481,6 +498,47 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
         <button type="button" id="pinMode">Pin and note</button>
       </div>
       <div id="viewWrap"><canvas id="modelView"></canvas></div>
+      <details id="characterFit">
+        <summary>Fit to subframe</summary>
+        <p>Choose a closed full-body STL above. Use a standing A or T pose with separated limbs and shoulders along X. Hands and feet stay on the lower limbs.</p>
+        <div class="editRow">
+          <label>Frame <select id="fitShape"><option value="auto">Automatic</option></select></label>
+          <label><input type="checkbox" id="fitArmor"> Reinforced armor</label>
+          <label>Height (mm) <input type="number" id="fitHeight" min="150" max="240" step="0.1" value="177.8"></label>
+          <label>Up <select id="fitUp"><option value="auto">Auto</option><option>Z</option><option>Y</option></select></label>
+          <button type="button" id="fitRun">Generate snap-on parts</button>
+        </div>
+        <div id="fitResult" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+      </details>
+      <details id="studioEdit" hidden>
+        <summary>Edit parts and joints</summary>
+        <div class="editRow">
+          <select id="edTarget" aria-label="Part or joint"></select>
+          <select id="edMode" aria-label="Tool">
+            <option value="move">Move · G</option><option value="rotate">Rotate · R</option>
+            <option value="scale">Scale · S</option><option value="plane">Plane cut</option>
+            <option value="pose">Pose preview</option><option value="frame">Torso frame</option>
+          </select>
+          <select id="edView" aria-label="Visibility"><option>All</option><option>Isolate</option><option>Ghost others</option></select>
+        </div>
+        <div class="editRow" id="edValues"></div>
+        <div class="editRow" id="edSettings"></div>
+        <details id="edMore"><summary>Pivot and symmetry</summary>
+          <div class="editRow" id="edPivot"></div>
+          <div class="editRow"><label><input type="checkbox" id="edMirror"> Mirror edit</label>
+            <select id="edPartner" aria-label="Mirror partner"></select>
+            <label>Plane <select id="edReflect"><option>X</option><option>Y</option><option>Z</option></select></label>
+            <label>At mm <input id="edOffset" type="number" step="0.1" value="0"></label>
+          </div>
+        </details>
+        <div class="editRow">
+          <button id="edApply" type="button">Apply</button><button id="edReset" type="button">Reset</button>
+          <button id="edUndo" type="button">Undo</button><button id="edRedo" type="button">Redo</button>
+          <button id="edSplit" type="button">Separate pieces</button>
+          <label><input id="edSnap" type="checkbox"> Snap</label>
+        </div>
+        <div id="edStatus" role="status"></div>
+      </details>
       <!-- Explode slider and Names checkbox. joints.js binds them after the catalog loads. -->
       <div id="explodeBar" hidden>
         <label>Explode<input id="explode" type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
@@ -493,7 +551,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
         <div id="pinForm" hidden>
           <div class="pair">
             <label>Joint<select id="pinJoint"></select></label>
-            <label>Orientation<select id="pinHeading"></select></label>
+            <label>Axis<select id="pinHeading"></select></label>
             <label>Size mm<input id="pinSize" type="number" min="3" max="60" step="0.5" placeholder="auto"></label>
           </div>
           <textarea id="pinNote" aria-label="Pin note" placeholder="Note, e.g. ratchet joint facing east, or thicken this edge"></textarea>
@@ -539,6 +597,7 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
 <script src="/markup.js"></script>
 <script src="/sheet.js"></script>
 <script src="/joints.js"></script>
+<script src="/editor.js"></script>
 <script src="/settings.js"></script>
 <script>
 // Inline studio controller. Talks to pod/app.py on the same origin.
@@ -1109,6 +1168,7 @@ async function savePipeline(path) {
 // Switch projects: clear replies, reload markup, then refresh the rest of the UI.
 // Called from both project pickers. Clears replies, reloads markup, then projects and status. Does not POST.
 function chooseProject(id) {
+  byId("fitResult").replaceChildren();
   const projects = [...projectPick.options];
   const option = projects.find(item => item.value === id);
   setProject(id, option ? option.textContent : '');
@@ -1137,7 +1197,10 @@ let selectedWhere = '';
 // Load the picked STL through GET /download/{path}. Passes joints.js scene() so a draft preview explodes.
 // Triggered by modelPick change, openModel() and refreshModels(). Fetches GET /download/{path}?t=timestamp.
 // Passes u1joints.scene(selectedFile) so a multi-part draft preview explodes.
+let viewerLoad = 0;
 async function loadSelected() {
+  const load = ++viewerLoad;
+  window.modelEditor?.close();
   selectedFile = modelPick.value;
   selectedHit = null;
   selectedWhere = '';
@@ -1148,15 +1211,17 @@ async function loadSelected() {
   try {
     const mesh = await viewer.load('/download/' + selectedFile + '?t=' + Date.now(), u1joints.scene(selectedFile));
     // load() returns null when a newer load superseded this one.
-    if (!mesh) return;
+    if (!mesh || load !== viewerLoad) return;
+    window.modelEditor?.loaded(selectedFile);
     const size = `${mesh.size.map(v => v.toFixed(1)).join(' × ')} mm · U1 bed 270 × 270 mm, model centered`;
     // Multi-part meshes report assembled size. CAD single mesh adds compass help. Image pipeline is orbit only.
     modelInfo.textContent = mesh.parts
-      ? `${mesh.parts.length} parts · ${mesh.size.map(v => v.toFixed(0)).join(' × ')} mm assembled\nDirections are measured from each part's own center. Drag to rotate, scroll to zoom.`
+      ? `${mesh.parts.length} parts · ${mesh.size.map(v => v.toFixed(0)).join(' × ')} mm assembled\n+X, +Y and +Z are measured from each part's own center. Drag to rotate, scroll to zoom.`
       : inCad()
-      ? `${size}\nNorth up, east right. 90° = up toward camera, 180° = down. Grid 10 mm.\nDrag to rotate, scroll to zoom, click to select.`
+      ? `${size}\n+X right, +Y away, +Z up. Grid 10 mm.\nDrag to rotate, scroll to zoom, click to select.`
       : `${size}\nDrag to rotate, scroll to zoom.`;
   } catch (error) {
+    if (load !== viewerLoad) return;
     selectedFile = '';
     modelInfo.textContent = error.message || 'Could not load this STL.';
     if (!inCad() && step >= 3) setStepStatus('failed', 'Failed: ' + (error.message || 'could not load this STL.'));
@@ -1818,6 +1883,7 @@ document.getElementById('uploadStl').addEventListener('click', async () => {
     return;
   }
   uploadedStl = data.path;
+  await openModel(data.path);
   stlReport.textContent = JSON.stringify(data.inspect || data, null, 2);
   refresh();
   refreshModels();
@@ -1850,6 +1916,42 @@ u1joints.init({
   },
   pins: list => viewer && viewer.setPins(list),
 });
+if (viewer) window.modelEditor = initModelEditor(viewer, u1joints);
+byId('fitRun').onclick = async () => {
+  const project = jobId, model = selectedFile, status = byId('fitResult');
+  if (!project || !model) {
+    status.textContent = 'Select a project and a character STL first.';
+    return;
+  }
+  if (!byId('fitHeight').reportValidity() || !byId('fitHeight').value) return;
+  byId('fitRun').disabled = true;
+  status.textContent = 'Fitting ' + model.split('/').pop() + ' and checking joint motion…';
+  try {
+    const response = await fetch('/api/projects/' + encodeURIComponent(project) + '/joints/character', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({model, preset:byId('fitShape').value, armored:byId('fitArmor').checked,
+        height:Number(byId('fitHeight').value), up:byId('fitUp').value})
+    });
+    const data = await response.json();
+    if (project !== jobId) return;
+    if (!response.ok) throw new Error(data.error || 'Conversion failed');
+    status.textContent = [data.message,...data.warnings].join('\n') + '\n';
+    for (const [label,path] of [['Download kit',data.archive],['Fit report',data.report]]) {
+      const link=document.createElement('a');
+      link.href='/download/'+path; link.download=''; link.textContent=label;
+      status.append(link,'  ');
+    }
+    if (selectedFile === model) {
+      await openModel(data.preview);
+      viewer?.setView('angled',true);
+    }
+    refresh();
+  } catch (error) {
+    if (project === jobId) status.textContent=error.message;
+  } finally {
+    byId('fitRun').disabled=false;
+  }
+};
 // Pipeline tabs, CAD tabs and image steps: closest button drives savePipeline, showCadTab or showStep.
 byId('pipelineTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) savePipeline(b.dataset.pipeline); });
 byId('cadTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showCadTab(b.dataset.tab); });

@@ -162,6 +162,12 @@ class Tests(unittest.TestCase):
         self.assertIn("Approve selected image and generate 3D", html)
         self.assertIn("Continue to PartCrafter", html)
         self.assertIn('id="partBoxes"', html)
+        joints = (ROOT / "pod/joints.js").read_text(encoding="utf-8")
+        self.assertIn('data-k="size_mm"', joints)
+        self.assertIn('data-size="-1"', joints)
+        self.assertIn('data-size="1"', joints)
+        self.assertIn('data-k="axis"', joints)
+        self.assertIn('data-nudge', joints)
         self.assertIn('id="pipeParts" type="number" min="1" max="16" value="9"', html)
         self.assertIn("U1 bed 270 × 270 mm", html)
         self.assertIn("model centered", html)
@@ -304,6 +310,26 @@ class Tests(unittest.TestCase):
             self.assertFalse(any(row["key"] == "latest_request" for row in restarted.read(job_a)))
             self.assertIsNone(restarted.write(job_a, "note", "token", "api_key=abcd"))
             self.assertIsNone(restarted.write(job_a, "file", "secret", "/etc/passwd"))
+
+    def test_character_handoff_before_partcrafter(self):
+        import app
+        from starlette.testclient import TestClient
+        from artifacts import record_mesh, set_pipeline
+        from memory import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, U1_ROOT=tmp,
+                U1_MEMORY_DB=tmp+"/memory.sqlite",U1_ARTIFACT_DIR=tmp+"/artifacts"):
+            job=MemoryStore().create_job("character")
+            set_pipeline(job,"text-image-3d")
+            mesh="outputs/figure.stl"
+            record_mesh(job,mesh)
+            client=TestClient(app.app)
+            url=f"/api/projects/{job}/joints/character"
+            with patch("joint_plan.fit_character",return_value=dict(message="done",report="fit.json")) as fit:
+                self.assertEqual(client.post(url,json={"model":"outputs/other.stl"}).status_code,422)
+                fit.assert_not_called()
+                response=client.post(url,json=dict(model=mesh,armored=True,preset="Men / Lean"))
+                self.assertEqual(response.status_code,200,response.text)
+                fit.assert_called_once_with(job,mesh,"Men / Lean",True,177.8,"auto")
 
     def test_design_request_is_cad_or_part_refinement(self):
         """Protects design_request_allowed: true for code-3d, false for

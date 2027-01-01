@@ -1,11 +1,13 @@
 ---
 name: u1-design
-description: Design printable Snapmaker U1 models from prompts, references or dimensions. Use for humans, humanoids, action figures, character kits and the HUMANOID shortcut, Blender sculpting, parametric CAD joints, CadQuery or FreeCAD parts, mechanical splits, infill and support comparisons, or text G-code review and editing. Excludes printer control.
+description: Design printable Snapmaker U1 models from prompts, references or dimensions. Use for humans, humanoids, action figures, character kits, STL subframe fitting, removable panels and the HUMANOID shortcut, Blender sculpting, parametric CAD joints, CadQuery or FreeCAD parts, mechanical splits, infill and support comparisons, or text G-code review and editing. Excludes printer control.
 ---
 
 Work from the U1-Print-Studio project root. Read README.md for desktop setup. Keep output local. Never submit a print. Record units, critical dimensions, intended motion and load direction. Ask for missing mating dimensions before claiming fit.
 
 ## Human and humanoid trigger
+
+For character STL fitting, a selected subframe or snap-on shells, follow **Fit a character to a subframe** in the figure workflow before generation or a generic joint draft. Reuse the selected mesh and frame across revisions.
 
 For `HUMANOID` or a request to create or revise a printable human, humanoid, anthropomorphic character or human-shaped action figure, read [the figure workflow](humanoid.md) before asking questions or choosing tools. Recognize these subjects in supplied references too. Keep the workflow active for edits to that figure. Apply it only to the character in a mixed kit. Incidental people, isolated mechanical parts, plate layout and slicer questions do not trigger a character build.
 

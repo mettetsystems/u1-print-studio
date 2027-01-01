@@ -191,6 +191,13 @@ class Drafting(unittest.TestCase):
                 self.assertEqual((again["id"], again["pin_mm"], again["vertical"], len(plan["joints"])), (pin["id"], [0, 0, 10], 90, 1))
                 jc.apply_edit(plan, {"op": "update", "id": pin["id"], "cardinal": "west"})
                 self.assertEqual((plan["joints"][0]["cardinal"], plan["joints"][0]["vertical"]), ("west", None))
+                jc.apply_edit(plan, {"op": "update", "id": pin["id"], "size_mm": 8})
+                jc.apply_edit(plan, {"op": "update", "id": pin["id"], "size_mm": 12})
+                self.assertEqual(plan["joints"][0]["size_mm"], 12)
+                jc.apply_edit(plan, {"op": "update", "id": pin["id"], "size_mm": None})
+                self.assertIsNone(plan["joints"][0]["size_mm"])
+                jc.apply_edit(plan, {"op": "update", "id": pin["id"], "position_mm": [2, 4, 11]})
+                self.assertEqual(plan["joints"][0]["pin_mm"], [2, 4, 11])
 
 
 def figure(folder):
@@ -246,7 +253,9 @@ class Assembly(unittest.TestCase):
                 plan = joint_plan.draft_for_parts(job)
                 self.assertIsNone(joint_plan.draft_for_parts(job))
                 self.assertEqual(len(plan["objects"]), 7)
-                self.assertEqual(len(plan["scene"]), 7)
+                self.assertGreater(len(plan["scene"]), 7)
+                self.assertEqual([part["name"] for part in plan["scene"][:7]], [obj["name"] for obj in plan["objects"]])
+                self.assertTrue(all(part["group"] == "Hardware" for part in plan["scene"][7:]))
                 self.assertEqual(sum(1 for e in plan["joints"] if e.get("mirror")), 4)
                 self.assertIn("head", [o["name"] for o in plan["objects"]])
                 self.assertGreater(len({o["group"] for o in plan["objects"]}), 2)

@@ -396,28 +396,32 @@ def build_joint(kind, size=10.0, clearance=0.25):
 
 # ---------------------------------------------------------------- frames and meshes
 
-def frame(origin, direction):
+def frame(origin, direction, x_hint=None):
     """3x4 transform whose +Z is direction and whose origin is origin.
 
     Picks world +Z as the reference unless direction is nearly vertical, in
     which case world +Y is used, so the X axis stays well-defined.
     Outputs: 3x4 matrix with columns x, y, z, origin. Units follow origin.
     """
-    z = np.asarray(direction, float)
+    z = np.array(direction, float)
     z /= np.linalg.norm(z)
     # 0.9: if |direction·Z| is below this, world +Z is a stable reference.
     # Near-vertical headings switch to world +Y so the cross product is not
     # near zero and the X axis does not flip unpredictably.
     ref = np.array([0.0, 0.0, 1.0]) if abs(z[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
     x = np.cross(ref, z)
+    if x_hint is not None:
+        x = np.asarray(x_hint) - np.dot(x_hint, z)*z
+        if np.linalg.norm(x) < 1e-8:
+            raise ValueError("Invalid joint orientation")
     x /= np.linalg.norm(x)
     y = np.cross(z, x)
     return np.column_stack([x, y, z, np.asarray(origin, float)])
 
 
-def place(solid, origin, direction):
+def place(solid, origin, direction, x_hint=None):
     """Map a unit-frame solid so its +Z follows direction at origin."""
-    return solid.transform(frame(origin, direction).tolist())
+    return solid.transform(frame(origin, direction, x_hint).tolist())
 
 
 def to_mesh(solid):
@@ -552,7 +556,7 @@ def attach(mesh, entries, clearance=0.25, solid=None):
     loose, mates, notes = [], [], []
     for e in entries:
         size = e.get("size_mm") or auto_size(mesh.extents)
-        d = direction_vector(e.get("cardinal"), e.get("vertical"))
+        d = e.get("axis") or direction_vector(e.get("cardinal"), e.get("vertical"))
         origin = np.asarray(e["pin_mm"], float) if e.get("pin_mm") else surface_anchor(mesh, e.get("cardinal"), e.get("vertical"))
         if e.get("kind") == "object":
             # Accessories have no socket and no loose mates; they union onto
@@ -560,7 +564,7 @@ def attach(mesh, entries, clearance=0.25, solid=None):
             part = {"male": accessory(e.get("add", ""), size), "cut": None, "mates": []}
         else:
             part = build_joint(e["joint"], size, clearance)
-        put = lambda m: place(m, origin, d)
+        put = lambda m: place(m, origin, d, e.get("x_axis"))
         if solid is not None:
             if part["cut"] is not None:
                 solid = solid - put(part["cut"])
@@ -621,7 +625,51 @@ def _entry_mesh(e, size, at, d):
     return [to_mesh(place(accessory(e["add"], size), at, d))]
 
 
-def template_bodies(plan):
+def torso_joint(e):
+    return (e.get("kind") == "joint" and e.get("joint") in ("hinge", "ball")
+            and not e.get("pin_mm") and e.get("child")
+            and {e["object"], e["child"]} <= {"chest", "torso", "abdomen", "pelvis"})
+
+
+def _template_torso(plan, clearance, notes):
+    """Fit both ends of the abdomen together for the preview and print parts."""
+    import joint_assembly
+    import joint_placement
+
+    objs = {o["name"]: o for o in plan["objects"] if not o.get("file")}
+    seams = [e for e in plan["joints"] if torso_joint(e) and e["object"] in objs
+             and e["child"] in objs and e["cardinal"] == "north" and not e.get("vertical")]
+    bounds = {}
+    for e in seams:
+        a, b = e["object"], e["child"]
+        for n in (a, b):
+            o = objs[n]
+            bounds.setdefault(n, np.array(o["center"]) + np.outer([-.5, .5], o["size"]))
+        # Close the chart spacing down to the requested running clearance.
+        mid = (bounds[a][1, 1] + bounds[b][0, 1])/2
+        bounds[a][1, 1], bounds[b][0, 1] = mid-clearance/2, mid+clearance/2
+    solids = {n: segment({**objs[n], "center": box.mean(0), "size": box[1]-box[0]})
+              for n, box in bounds.items()}
+    hardware = {n: [] for n in solids}
+    axis = [0, 1, 0]
+    for e in seams:
+        a, b = e["object"], e["child"]
+        # Reserve half of the short abdominal segment for each mechanism.
+        size = e.get("size_mm") or max(4, min(14, .52*min(objs[n]["size"][1] for n in (a,b))))
+        point = (bounds[a][1]+bounds[b][0])/2
+        seat = joint_placement.torso_seat(solids[a], solids[b], point, axis, size,
+                                          clearance, bool(e.get("size_mm")))
+        if seat is None:
+            notes.append(f"{e['name']}: no room inside both parts, joint omitted")
+            continue
+        point, size = seat
+        solids[a], solids[b], loose = joint_assembly.fit_joint(
+            solids[a], solids[b], e["joint"], point, axis, size, clearance, recessed=True)
+        hardware[a].extend(to_mesh(m) for m in loose)
+    return solids, hardware, seams
+
+
+def template_bodies(plan, notes=None):
     """Blockout bodies for a template draft, with gaps opened for the joint hardware."""
     # For each parent-child joint, shrink both boxes along the dominant XY
     # axis so a gap of 0.45*size appears, but never more than 30% of a side.
@@ -634,7 +682,11 @@ def template_bodies(plan):
     entries = [e for e in plan["joints"] if e["kind"] != "note" and e["object"] in objs]
     trim = {n: [np.array(o["center"]) - np.array(o["size"]) / 2, np.array(o["center"]) + np.array(o["size"]) / 2] for n, o in objs.items()}
     extra = {n: [] for n in objs}
+    core, pins, seams = _template_torso(plan, TUNING["clearance"], notes if notes is not None else [])
+    extra.update(pins)
     for e in entries:
+        if e in seams:
+            continue
         a, b = objs.get(e["object"]), objs.get(e.get("child"))
         if not b or e["kind"] != "joint" or e.get("pin_mm"):
             continue
@@ -674,7 +726,7 @@ def template_bodies(plan):
     bodies = {}
     for n, o in objs.items():
         lo, hi = trim[n]
-        body = to_mesh(segment({**o, "center": ((lo + hi) / 2).tolist(), "size": (hi - lo).tolist()}))
+        body = to_mesh(core[n]) if n in core else to_mesh(segment({**o, "center": ((lo + hi) / 2).tolist(), "size": (hi - lo).tolist()}))
         bodies[n] = body
         for e in entries:
             # Parent-child seams were already drawn. Remaining entries are
@@ -696,6 +748,60 @@ def is_assembly(plan):
 TUNING = {"clearance": 0.25, "build_faces": 60000}
 
 
+def draft_joint_parts(plan, bodies, notes=None):
+    """Keep hardware selectable by site, sharing its frame with the build."""
+    import joint_assembly as ja
+    import joint_placement
+    notes = [] if notes is None else notes
+    parts = []
+    for entry in plan["joints"]:
+        parent = bodies.get(entry["object"])
+        if parent is None or entry["kind"] == "note":
+            continue
+        if entry.get("review"):
+            notes.append(entry["name"] + " · " + entry["review"])
+        for side, site in enumerate([entry, *entry.get("mirror", [])]):
+            size = site.get("size_mm") or entry.get("size_mm") or entry.get("auto_mm") or auto_size(parent.extents)
+            at = site.get("contact_mm") or site.get("pin_mm")
+            if at is None:
+                at = surface_anchor(parent, entry["cardinal"], entry["vertical"]).tolist()
+            heading = site.get("axis") or direction_vector(entry["cardinal"], entry["vertical"])
+            surface = not entry.get("child")
+            recessed = bool(torso_joint(entry))
+            if recessed:
+                a, b = to_solid(parent), to_solid(bodies[entry["child"]])
+                seat = None if a is None or b is None else joint_placement.torso_seat(
+                    a, b, at, heading, size, TUNING["clearance"], bool(entry.get("size_mm")),
+                    entry.get("source") == "user" or site.get("adjusted"))
+                if not seat:
+                    notes.append(entry["name"] + " · insufficient torso stock, joint omitted")
+                    continue
+                at, size = seat
+                site["contact_mm"] = at
+                entry["auto_mm"] = size
+            basis = frame(at, heading, site.get("x_axis"))[:, :3]
+            if entry["kind"] == "object":
+                pieces = [to_mesh(place(accessory(entry.get("add", ""), size), at, heading, site.get("x_axis")))]
+            else:
+                pieces = ja.placed_pieces(entry["joint"], at, heading, size,
+                    max(entry.get("fit_clearance", 0), TUNING["clearance"]), recessed, site.get("x_axis"), surface)
+            meta = dict(joint_id=entry["id"], side=side, anchor=at, size_mm=size,
+                        axis=basis[:, 2].tolist(), x_axis=basis[:, 0].tolist())
+            if not surface and entry["kind"] == "joint":
+                kind = entry["joint"]
+                bearing = {"hinge":4.5, "disc_hinge":4.5, "ball":4.5, "swivel_hinge":5, "rocker":4, "ratchet":5}
+                if kind in bearing or kind == "swivel":
+                    origin, direction, _ = ja.joint_origin(kind, at, heading, size,
+                        max(entry.get("fit_clearance", 0), TUNING["clearance"]), recessed)
+                    meta["motion_axis"] = meta["axis"] if kind == "swivel" else meta["x_axis"]
+                    meta["motion_pivot"] = (origin+direction*bearing.get(kind,0)*size/10).tolist()
+                    meta["child_index"] = ja.CHILD_PIECE.get(kind, 0)+1
+            for index, mesh in enumerate(pieces):
+                meta["child_piece"] = index == meta.get("child_index")
+                parts.append((f"{entry['name']} {side + 1}.{index + 1}", mesh, dict(meta, piece=index)))
+    return parts
+
+
 def render_draft(plan, root, out):
     """Write one preview STL in assembled coordinates and describe each part's triangle range."""
     # Objects pinned from unrelated files have their own coordinates, so keep them out of the shared preview.
@@ -703,40 +809,33 @@ def render_draft(plan, root, out):
     # so the viewer can colour and explode by part.
     objs = [o for o in plan["objects"] if not o.get("separate")]
     notes = []
-    if is_assembly(plan):
-        import joint_assembly
-        # Preview budget 160000 triangles split across parts, floored at 8000
-        # so a many-part figure still keeps a readable silhouette.
-        bodies, extra, notes = joint_assembly.assemble(plan, root, TUNING["clearance"], target=max(8000, 160000 // len(objs)))
-    elif plan.get("mode") == "parts":
-        # Single STL draft: keep the original mesh and overlay glyphs. No
-        # Boolean fit, because there is no second part to seat a seam on.
-        bodies, extra = {}, {}
-        for o in objs:
-            mesh = load(Path(root) / o["file"])
-            bodies[o["name"]], extra[o["name"]] = mesh, []
-            for e in plan["joints"]:
-                if e["object"] != o["name"] or e["kind"] == "note":
-                    continue
-                size = e.get("size_mm") or auto_size(o["size"])
-                at = np.asarray(e["pin_mm"], float) if e.get("pin_mm") else surface_anchor(mesh, e["cardinal"], e["vertical"])
-                extra[o["name"]] += _entry_mesh(e, size, at, direction_vector(e["cardinal"], e["vertical"]))
+    extra_parts = []
+    if plan.get("mode") == "parts":
+        # First draft keeps the figure parts unchanged and adds each joint
+        # piece as its own part. Bonding happens later, after positioning.
+        bodies = {o["name"]: load(Path(root) / o["file"]) for o in objs if o.get("file")}
+        extra_parts = draft_joint_parts(plan, bodies, notes)
     else:
-        bodies, extra = template_bodies(plan)
+        bodies, extra = template_bodies(plan, notes)
+        extra_parts = [(f"{name} joint {index}", mesh, {}) for name, meshes in extra.items() for index, mesh in enumerate(meshes, 1)]
     meshes, scene, start = [], [], 0
     for o in objs:
         body = bodies[o["name"]]
-        group = [body] + extra.get(o["name"], [])
-        count = sum(len(m.faces) for m in group)
+        count = len(body.faces)
         # start/count are triangle ranges in the concatenated preview STL.
-        scene.append({"name": o["name"], "group": o.get("group") or "Core", "start": start, "count": count,
+        scene.append({"object_id": o.get("id"), "name": o["name"], "group": o.get("group") or "Core", "start": start, "count": count,
                       "center": [round(float(v), 2) for v in body.bounds.mean(0)]})
         start += count
-        meshes += group
+        meshes.append(body)
+    for name, mesh, meta in extra_parts:
+        scene.append({**meta, "name": name, "group": "Hardware", "start": start, "count": len(mesh.faces),
+                      "center": [round(float(v), 2) for v in mesh.bounds.mean(0)]})
+        start += len(mesh.faces)
+        meshes.append(mesh)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     trimesh.util.concatenate(meshes).export(str(out))
-    return {"path": str(out), "scene": scene, "notes": notes}
+    return {"path": str(out), "scene": scene, "notes": notes, "joints": plan["joints"]}
 
 
 def slug(text):
@@ -800,22 +899,25 @@ def build_plan(plan, root, out_dir, prefix, only="", clearance=0.25):
     ids = file_ids(plan)
     print_parts = []
     files, notes, frames = [], [], {}
+    core, pins, seams = _template_torso(plan, clearance, notes)
     for o in plan["objects"]:
         if only and o["name"] not in ([only] if isinstance(only, str) else only):
             continue
         entries = [e for e in plan["joints"] if e["object"] == o["name"] and e["kind"] != "note"]
-        if not entries and not only:
+        entries = [e for e in entries if e not in seams]
+        if not entries and not only and o["name"] not in core:
             continue
         if o.get("file"):
             mesh, solid = load(Path(root) / o["file"]), None
         else:
             # Template objects have no STL; segment() builds the blockout
             # solid so attach can Boolean the joint into it.
-            solid = segment(o)
-            mesh = to_mesh(solid)
+            blank = segment(o)
+            solid = core.get(o["name"], blank)
+            mesh = to_mesh(blank)
         body, mates, extra = attach(mesh, entries, clearance, solid)
         notes += extra
-        group = [body] + mates
+        group = [body] + mates + pins.get(o["name"], [])
         shift = center_on_grid(group)
         path = out_dir / f"{prefix}-{ids[o['name']]}.stl"
         trimesh.util.concatenate(group).export(str(path))
@@ -880,7 +982,13 @@ if __name__ == "__main__":
     try:
         op = job["op"]
         TUNING.update(job.get("tuning") or {})
-        if op == "measure":
+        if op == "character":
+            import character_native
+            res = character_native.run(job)
+        elif op == "editor":
+            import model_editor
+            res = model_editor.apply(job)
+        elif op == "measure":
             res = {"bounds": {f: measure(Path(job["root"]) / f) for f in job["files"]}}
         elif op == "prepare":
             import joint_assembly

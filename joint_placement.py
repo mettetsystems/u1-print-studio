@@ -88,3 +88,37 @@ def inspect(parent, child, point, axis, size, clearance, suggest=False, flexure=
         if options:
             result["suggested_mm"] = min(options)[2]
     return result
+
+
+def torso_seat(parent, child, point, axis, size, clearance, fixed_size=False, fixed_point=False):
+    """Fit a pocket and both anchors inside the common torso cross section."""
+    bounds = np.array([s.bounding_box() for s in (parent, child)]).reshape(2, 2, 3)
+    lo, hi = bounds[:, 0].max(0), bounds[:, 1].min(0)
+    center = (lo + hi) / 2
+    x, y, z = frame(center, axis)[:, :3].T
+    ring = [np.cos(t)*x + np.sin(t)*y for t in np.arange(16)*np.pi/8]
+    reach = max(size, np.linalg.norm(hi-lo))
+    sites = []
+    for p in [center, np.asarray(point), *(center+d*size*.25 for d in ring[::2])]:
+        a = _surface(parent, p, z, reach)
+        b = _surface(child, p, -z, reach)
+        if a and b and min(a[2], b[2]) >= .5:
+            sites.append(p + z*(a[0]-b[0])/2)
+    if fixed_point:
+        sites = [np.asarray(point)]
+    sizes = [size] if fixed_size else [size, *np.arange(np.ceil(size*2)-1, 7, -1)/2]
+    for width in sizes:
+        # Allow .8 mm outside the pocket. The boss reaches back .8 of
+        # nominal size and the hinge tongue extends forward .85.
+        radius = .75*width + .8
+        def supported(q):
+            a = _surface(parent, q, z, .5*width)
+            b = _surface(child, q, -z, .5*width)
+            return (a and b and abs(a[0]+b[0]) <= max(2*clearance, .25*width)
+                    and abs(a[0]-b[0]) <= .4*width
+                    and a[1]-a[0] >= .8*width + clearance
+                    and b[1]-b[0] >= .85*width + clearance)
+        for p in sites:
+            if supported(p) and all(supported(p+d*radius) for d in ring):
+                return p.round(4).tolist(), float(width)
+    return None

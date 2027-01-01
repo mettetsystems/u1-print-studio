@@ -782,9 +782,19 @@ def _biped_roles(objects, root, across, up, traits, links):
     # Pelvis must sit near the torso: centroid above torso-bottom minus 30%
     # of figure height. A piece far below that is left for the tail/leg pass.
     if below and below[0]["_c"][up] > bottom - 0.3 * height:
-        roles[id(below[0])] = ("pelvis", "Core", "waist", "ball")
-        rest.remove(below[0])
-        hip_line = below[0]["_c"][up]
+        pelvis = below[0]
+        for upper, lower in links:
+            if (upper in below and lower in below and pelvis in (upper, lower)
+                    and any(p is root and c is upper for p, c in links)
+                    and bottom - .3*height < lower["_c"][up] < upper["_c"][up]
+                    and min(upper["size"][across], lower["size"][across]) >= .4*root["size"][across]):
+                roles[id(upper)] = ("abdomen", "Core", "torso", "hinge")
+                rest.remove(upper)
+                pelvis = lower
+                break
+        roles[id(pelvis)] = ("pelvis", "Core", "waist", "ball")
+        rest.remove(pelvis)
+        hip_line = pelvis["_c"][up]
     if "tail" in traits:
         for o in [o for o in central if o in rest]:
             roles[id(o)] = ("tail", "Wings & tail", "tail base", "ball_chain")
@@ -1051,7 +1061,19 @@ def _fit_units(plan, parts, contacts, count):
             o["group"] = ("Core" if o is root else "Head" if y > 0.75 and abs(x - 0.5) < 0.3 else
                           "Legs" if y < 0.35 else "Arms" if abs(x - 0.5) > 0.2 else "Extras")
     entries, used = [], {}
+    named = {o["name"]: o for o in objects}
     for parent, child in links:
+        # Contact strength alone can route the skeleton through clothing.
+        if detailed and body == "biped":
+            side, _, limb = child["name"].partition(" ")
+            expected = {"head": "torso", "abdomen": "torso",
+                        "pelvis": "abdomen" if "abdomen" in named else "torso"}.get(child["name"])
+            if side in ("east", "west"):
+                expected = {"upper arm": "torso", "forearm": side+" upper arm",
+                            "hand": side+" forearm", "thigh": "pelvis" if "pelvis" in named else "torso",
+                            "shin": side+" thigh", "foot": side+(" shin" if side+" shin" in named else " thigh")}.get(limb)
+            if expected in named:
+                parent = named[expected]
         hit = touch.get((parent["file"], child["file"])) or {}
         # Missing survey point: midpoint of the overlapping AABB interval.
         contact = hit.get("point") or [
@@ -1062,6 +1084,9 @@ def _fit_units(plan, parts, contacts, count):
         axis = [round(v / norm, 3) for v in axis] if norm > 1e-9 else [0, 0, 1]
         role = roles.get(id(child))
         name, joint = (role[2], role[3]) if role and role[3] else (f"{child['name']} seam", general)
+        if name in ("torso", "waist") and parent["name"] in ("torso", "abdomen"):
+            axis = [0, 0, 0]
+            axis[up] = -1 if child["_c"][up] < parent["_c"][up] else 1
         cardinal, vertical = _heading(axis)
         entry = make_entry(len(entries) + 1, unique(used, name), parent["name"], joint, cardinal, vertical, child["name"])
         entry["contact_mm"] = [round(v, 2) for v in contact]
@@ -1070,6 +1095,10 @@ def _fit_units(plan, parts, contacts, count):
         # span, 90% of seam width, and 60% of the second-smallest AABB side
         # of either part (the thinner usable thickness).
         limit = min(sorted(parent["size"])[1], sorted(child["size"])[1]) * 0.6
+        if name in ("torso", "waist"):
+            for part in (parent, child):
+                if part["name"] == "abdomen":
+                    limit = min(limit, .52 * part["size"][up])
         width = hit.get("width") or limit
         entry["auto_mm"] = round(max(4.0, min(18.0, span * 0.1, max(width, 4.0) * 0.9, max(limit, 4.0))), 1)
         entries.append(entry)
@@ -1301,6 +1330,10 @@ def apply_edit(plan, edit):
             vertical = normalize_vertical(edit.get("vertical", entry["vertical"]))
             direction_vector(cardinal, vertical)
             if (cardinal, vertical) != (entry["cardinal"], entry["vertical"]):
+                for site in [entry, *entry.get("mirror", [])]:
+                    site.pop("x_axis", None)
+                    if not entry.get("child"):
+                        site.pop("axis", None)
                 if entry.get("contact_mm") and entry.get("axis"):
                     # A seam between real parts stays put; only its heading changes.
                     entry["axis"] = list(direction_vector(cardinal, vertical))
@@ -1318,6 +1351,25 @@ def apply_edit(plan, edit):
             entry["cardinal"], entry["vertical"] = cardinal, vertical
         if "size_mm" in edit:
             entry["size_mm"] = _size(edit["size_mm"])
+            for side in entry.get("mirror", []):
+                side.pop("size_mm", None)
+        if "position_mm" in edit:
+            point = [round(float(v), 2) for v in edit["position_mm"]]
+            if len(point) != 3 or not all(math.isfinite(v) for v in point):
+                raise ValueError("A joint position needs finite X, Y and Z millimetres")
+            previous = entry.get("pin_mm") or entry.get("contact_mm")
+            if entry.get("pin_mm"):
+                entry["pin_mm"] = point
+            else:
+                entry["contact_mm"] = point
+                entry["adjusted"] = True
+                if previous and entry.get("mirror"):
+                    delta = [point[i] - previous[i] for i in range(3)]
+                    flip = max(range(3), key=lambda i: abs((entry["mirror"][0].get("contact_mm") or previous)[i] - previous[i]))
+                    for mirror in entry["mirror"]:
+                        if mirror.get("contact_mm"):
+                            mirror["contact_mm"] = [round(mirror["contact_mm"][i] + (-delta[i] if i == flip else delta[i]), 2) for i in range(3)]
+                            mirror["adjusted"] = True
         if "note" in edit:
             entry["note"] = " ".join(str(edit["note"] or "").split())[:300]
         entry["source"] = "user"

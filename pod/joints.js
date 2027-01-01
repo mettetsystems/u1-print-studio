@@ -4,8 +4,8 @@
 // Catalog: GET /api/joints. Plan: GET /api/projects/{id}/joints.
 // Mutations: POST /api/projects/{id}/joints/{action} with action in
 // draft, guide, edit, auto, pins, build, sample.
-// Icons come from GET /joints/{kind}.svg. Placement uses the same compass
-// as markup.js: north +Y, east +X, 90 deg up, 180 deg down.
+// Icons come from GET /joints/{kind}.svg. Placement uses the viewer axes:
+// +X right, +Y away on the top view, +Z up.
 // IIFE keeps catalog state off window except the u1joints export at the bottom.
 'use strict'
 // Joint catalog and articulation draft panel for Agentic CAD.
@@ -34,6 +34,25 @@
   // Empty vertical means Flat. 90 and 180 come from catalog.verticals.
   const vertOptions = value => `<option value="">Flat</option>` +
     catalog.verticals.map(v => `<option value="${v.value}"${v.value === value ? ' selected' : ''}>${v.value}° ${v.value === 90 ? 'up' : 'down'}</option>`).join('')
+  // Viewer axes. The draft still stores the matching cardinal or vertical heading.
+  const AXES = [['+x', 'east', ''], ['-x', 'west', ''], ['+y', 'north', ''], ['-y', 'south', ''], ['+z', '', '90'], ['-z', '', '180']]
+  const axisOptions = (cardinal, vertical, blank) => (blank ? `<option value="">${blank}</option>` : '') +
+    AXES.map(([axis]) => `<option value="${axis}"${axis === axisOf(cardinal, vertical) ? ' selected' : ''}>${axis.toUpperCase()}</option>`).join('')
+  function axisOf(cardinal, vertical) {
+    if (Number(vertical) === 90) return '+z'
+    if (Number(vertical) === 180) return '-z'
+    const name = String(cardinal || '')
+    if (name.includes('east')) return '+x'
+    if (name.includes('west')) return '-x'
+    if (name.includes('south')) return '-y'
+    if (name.includes('north')) return '+y'
+    return ''
+  }
+  function headingFromAxis(axis) {
+    const found = AXES.find(item => item[0] === axis)
+    return found ? {cardinal: found[1], vertical: found[2] ? Number(found[2]) : null} : {cardinal: '', vertical: null}
+  }
+  const jointPoint = entry => entry.pin_mm || entry.contact_mm || null
   // Grouped <select> of every catalog joint, marking value as selected.
   // Groups catalog joints into optgroups for the pin Joint select and each draft row.
   function jointOptions(value) {
@@ -60,7 +79,7 @@
   // Requires allowed(), the viewed file equal to plan.preview, and more than one scene part.
   // paired is copied from plan.objects so explode() can split a mirrored STL.
   // and the plan has more than one scene part. Otherwise the viewer stays plain.
-  const sceneFor = file => plan && catalog && host.allowed() && file && file === plan.preview && (plan.scene || []).length > 1
+  const sceneFor = file => plan && catalog && host.allowed() && file && file === plan.preview && (plan.scene || []).length > 0
     ? {parts: plan.scene.map(p => ({...p, paired: Boolean((plan.objects.find(o => o.name === p.name) || {}).paired)})), colors: catalog.groups, amount: explodeAmount} : null
   // Show the explode slider and group-color legend only for a multi-part preview.
   // Called from renderPins(). Hides the bar when the viewed file is not a multi-part preview.
@@ -99,12 +118,11 @@
   }
   // The pin form uses one select for heading. Vertical 90/180 win over a cardinal.
   // Encode heading as the pin form's single select value: '90', '180', or a cardinal.
-  const heading = (c, v) => v ? String(v) : (c || '')
-  // Inverse of heading(): split a form value into cardinal and vertical fields.
-  const splitHeading = h => h === '90' || h === '180' ? {cardinal: '', vertical: Number(h)} : {cardinal: h, vertical: null}
+  const heading = (c, v) => axisOf(c, v)
+  // Inverse of heading(): split an axis value into cardinal and vertical fields.
+  const splitHeading = h => headingFromAxis(h)
   // Used by describe() and the applied-pin list.
-  // Display string for a pin or joint heading: 90° up, 180° down, or a capitalized cardinal.
-  const headingText = e => e.vertical ? (e.vertical === 90 ? '90° up' : '180° down') : cap(e.cardinal)
+  const headingText = e => (axisOf(e.cardinal, e.vertical) || 'center').toUpperCase()
   // Pin names from the backend look like "pin 3"; the overlay shows just the number.
   const pinNumber = e => e.name.replace('pin ', '')
   // Backend pin names are 'pin 3'. The overlay badge shows 3.
@@ -256,9 +274,7 @@
     // Pin Joint: Auto, Note only, then every catalog joint. Heading: Auto, cardinals, verticals.
   function initPins() {
     $('pinJoint').innerHTML = '<option value="">Auto (from note)</option><option value="note">Note only</option>' + jointOptions('')
-    $('pinHeading').innerHTML = '<option value="">Auto / from note</option>' +
-      catalog.directions.map(d => `<option value="${d}">${cap(d)}</option>`).join('') +
-      catalog.verticals.map(v => `<option value="${v.value}">${esc(v.label)}</option>`).join('')
+    $('pinHeading').innerHTML = axisOptions('', null, 'Auto / from note')
     $('explode').value = explodeAmount
     // Explode slider input: store amount and ask the viewer to re-explode.
     $('explode').addEventListener('input', e => { explodeAmount = Number(e.target.value); host.explode(explodeAmount) })
@@ -420,14 +436,15 @@
     $('jointObject').innerHTML = plan.objects.map(o => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')
     if (plan.objects.some(o => o.name === focus)) $('jointObject').value = focus
     // One row per plan.joints entry. Notes and accessories show a plus icon instead of a joint SVG.
-    // Selects carry data-k joint|cardinal|vertical for the change handler.
+    // Selects and the size field carry data-k joint|cardinal|vertical|size_mm for the change handler.
     $('jointRows').innerHTML = plan.joints.map(e => `<div class="jointRow${e.source === 'user' ? ' edited' : ''}" data-id="${e.id}">
       ${e.kind === 'joint' ? `<img src="/joints/${e.joint}.svg" alt="">` : '<i>+</i>'}
       <div class="jointName"><b>${esc(e.name)}</b><small>${e.pin_mm ? 'pinned on ' : 'on '}${esc(e.object)}${e.child ? ' → ' + esc(e.child) : ''}${e.mirror ? ' · both sides' : ''}${e.note ? ' · ' + esc(e.note) : ''}</small></div>
       ${e.kind === 'joint' ? `<select data-k="joint" aria-label="Joint for ${esc(e.name)}">${jointOptions(e.joint)}</select>` : `<span>${e.kind === 'note' ? 'Note' : esc(e.add)}</span>`}
-      <select data-k="cardinal" aria-label="Direction for ${esc(e.name)}">${dirOptions(e.cardinal, 'Center')}</select>
-      <select data-k="vertical" aria-label="Vertical angle for ${esc(e.name)}">${vertOptions(e.vertical)}</select>
-      <button type="button" data-remove aria-label="Remove ${esc(e.name)}">×</button></div>`).join('') || '<p>No joints in this draft. Pick one from the catalog to add it.</p>'
+      <select data-k="axis" aria-label="Axis for ${esc(e.name)}">${axisOptions(e.cardinal, e.vertical, 'Center')}</select>
+      ${e.kind === 'joint' ? `<span class="jointSize"><button type="button" data-size="-1" aria-label="Shrink ${esc(e.name)}">−</button><input data-k="size_mm" type="number" min="3" max="60" step="0.5" value="${e.size_mm || e.auto_mm || ''}" placeholder="auto" aria-label="Size in millimetres for ${esc(e.name)}"><button type="button" data-size="1" aria-label="Increase ${esc(e.name)}">+</button></span>` : '<span></span>'}
+      <button type="button" data-remove aria-label="Remove ${esc(e.name)}">×</button>
+      ${jointPoint(e) ? `<div class="jointMove">${['X', 'Y', 'Z'].map((name, i) => `<label>${name}<button type="button" data-nudge="${i}" data-step="-1" aria-label="Move ${esc(e.name)} along -${name}">−</button><input data-pos="${i}" type="number" step="0.5" value="${jointPoint(e)[i]}" aria-label="${name} position of ${esc(e.name)}"><button type="button" data-nudge="${i}" data-step="1" aria-label="Move ${esc(e.name)} along +${name}">+</button></label>`).join('')}</div>` : ''}</div>`).join('') || '<p>No joints in this draft. Pick one from the catalog to add it.</p>'
     renderCatalog()
   }
 
@@ -436,7 +453,7 @@
   function setBusy(on) {
     busy = on
     for (const id of ['jointDraft', 'jointGuide', 'jointBuild', 'jointBuildOne', 'jointShow']) $(id).disabled = on
-    $('jointRows').querySelectorAll('select,button').forEach(el => { el.disabled = on })
+    $('jointRows').querySelectorAll('select,button,input').forEach(el => { el.disabled = on })
     if (catalog) renderCatalog()
   }
 
@@ -499,7 +516,7 @@
     if (!id || busy || $('jointPane').hidden) return
     const data = await (await fetch(`/api/projects/${id}/joints`)).json()
     // Drop a stale GET if the project changed or a POST started.
-    if (id !== host.jobId() || busy) return
+    if (id !== host.jobId() || busy || (data.plan && plan && data.plan.revision < plan.revision)) return
     plan = data.plan || null
     // parts is a count. Disable the Project parts source when it is 0.
     const opt = $('jointSource').querySelector('option[value=parts]')
@@ -545,9 +562,9 @@
     host = h
     // Catalog fetch happens once. Failure rejects init; the studio does not catch it here.
     catalog = await (await fetch('/api/joints')).json()
+    for (const name of Object.keys(catalog.frame_profiles || {})) $('fitShape').add(new Option(name,name))
     byId = Object.fromEntries(catalog.joints.map(j => [j.id, j]))
-    $('jointDir').innerHTML = dirOptions('north', 'Center')
-    $('jointVert').innerHTML = vertOptions(null)
+    $('jointAxis').innerHTML = axisOptions('north', null, 'Center')
     initPins()
     renderCatalog()
     renderPlan(true)
@@ -588,8 +605,9 @@
     // Add joint to draft. POST .../joints/edit body {op:'add', joint, object, cardinal, vertical, size_mm}.
     // Empty vertical and size become null so the backend treats them as unset.
     $('jointAdd').addEventListener('click', async () => {
+      const heading = headingFromAxis($('jointAxis').value)
       const data = await act('edit', {op: 'add', joint: chosen, object: $('jointObject').value,
-        cardinal: $('jointDir').value, vertical: $('jointVert').value || null, size_mm: $('jointSize').value || null}, 'Adding joint…')
+        cardinal: heading.cardinal, vertical: heading.vertical, size_mm: $('jointSize').value || null}, 'Adding joint…')
       if (data) showPreview()
     })
     // Preview sample. POST .../joints/sample body {joint, size_mm}. Success {path}. Opens angled and zoomed.
@@ -597,19 +615,43 @@
       const data = await act('sample', {joint: chosen, size_mm: Number($('jointSize').value) || null}, 'Building a sample…')
       if (data) { say(`Showing a sample of the ${byId[chosen].name}.`); host.show(data.path, 'angled') }
     })
-    // Draft row select change. POST .../joints/edit body {op:'update', id, [k]: value or null}.
+    // Draft row change. POST .../joints/edit body {op:'update', id, [k]: value or null}.
     // Cardinal empty string is kept as '' rather than null, because Center is a real heading.
+    // An empty size returns the joint to the automatic size.
     $('jointRows').addEventListener('change', async e => {
       const row = e.target.closest('.jointRow'); if (!row) return
+      if (e.target.dataset.pos != null) {
+        const point = [...row.querySelectorAll('[data-pos]')].map(input => Number(input.value))
+        if (point.length === 3 && point.every(Number.isFinite) && await act('edit', {op: 'update', id: row.dataset.id, position_mm: point}, 'Moving…')) showPreview()
+        return
+      }
+      if (!e.target.dataset.k) return
       const k = e.target.dataset.k
       const edit = {op: 'update', id: row.dataset.id, [k]: e.target.value || null}
-      if (k === 'cardinal') edit.cardinal = e.target.value
+      if (k === 'axis') Object.assign(edit, headingFromAxis(e.target.value), {axis: undefined})
+      if (k === 'size_mm' && e.target.value) edit.size_mm = Number(e.target.value)
       if (await act('edit', edit, 'Updating…')) showPreview()
     })
-    // Row remove button. POST .../joints/edit body {op:'remove', id}.
+    // Row size buttons and remove. Size steps by 1 mm within 3 to 60. Remove posts {op:'remove', id}.
     $('jointRows').addEventListener('click', async e => {
+      const row = e.target.closest('.jointRow'); if (!row) return
+      const nudge = e.target.closest('[data-nudge]')
+      if (nudge) {
+        const point = [...row.querySelectorAll('[data-pos]')].map(input => Number(input.value))
+        point[Number(nudge.dataset.nudge)] = Math.round((point[Number(nudge.dataset.nudge)] + Number(nudge.dataset.step)) * 2) / 2
+        if (await act('edit', {op: 'update', id: row.dataset.id, position_mm: point}, 'Moving…')) showPreview()
+        return
+      }
+      const step = e.target.closest('[data-size]')
+      if (step) {
+        const input = row.querySelector('[data-k="size_mm"]')
+        const current = Number(input.value) || 8
+        const size = Math.min(60, Math.max(3, Math.round((current + Number(step.dataset.size)) * 2) / 2))
+        if (await act('edit', {op: 'update', id: row.dataset.id, size_mm: size}, 'Updating…')) showPreview()
+        return
+      }
       if (!e.target.matches('[data-remove]')) return
-      if (await act('edit', {op: 'remove', id: e.target.closest('.jointRow').dataset.id}, 'Removing…')) showPreview()
+      if (await act('edit', {op: 'remove', id: row.dataset.id}, 'Removing…')) showPreview()
     })
     // POST .../joints/build. Empty object builds every object; otherwise one named object.
     // Build all or one object. POST .../joints/build body {object}. Empty object builds every object.
@@ -637,8 +679,7 @@
   // where is locate() output; file is the viewed STL. Sets object if that file belongs to a draft object.
   function pick(where, file) {
     if (!catalog || !where) return
-    $('jointDir').value = where.cardinal || ''
-    $('jointVert').value = where.vertical || ''
+    $('jointAxis').value = axisOf(where.cardinal, where.vertical)
     const o = plan && plan.objects.find(o => o.file && o.file === file)
     if (o) $('jointObject').value = o.name
   }
@@ -647,6 +688,15 @@
   // reveal is showPreview. scene is sceneFor. adopt takes a handoff plan.
   // Public surface used by index.html. preferred() is a change key, not a file path:
   // refreshModels opens the draft when this key differs from openedDraft.
-  window.u1joints = {init, sync, pick, drop, loaded, scene: sceneFor, adopt, reveal: showPreview,
+  window.u1joints = {init, sync,
+    frameProfiles: () => catalog.frame_profiles,
+    draft: () => host.allowed() && loadedFor === host.jobId() ? plan : null,
+    edit: async body => {
+      if (queue.length || pinning) throw Error('Finish pinning and apply or clear queued pins first.')
+      const result = await act('edit',body,'Updating geometry…')
+      if (!result) throw Error($('jointOut').textContent || 'Edit failed')
+      if (body.op !== 'frame') await showPreview()
+      return result.plan
+    }, pick, drop, loaded, scene: sceneFor, adopt, reveal: showPreview,
     preferred: () => plan && plan.source && loadedFor === host.jobId() && host.allowed() ? loadedFor + plan.source : ''}
 })()

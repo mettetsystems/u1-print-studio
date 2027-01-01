@@ -326,8 +326,8 @@ def check_build(plan, result, clearance=0.25, density=1.24, capacity=0):
                     axis = record.get("motion_axis", site.get("axis"))
                     row = {"id": entry["id"], "side": side, "joint": entry["joint"],
                            "parent": parent, "child": child, "placement": record,
-                           "contact_mm": site.get("contact_mm"), "previous_contact_mm": site.get("previous_contact_mm"),
-                           "size_mm": entry.get("size_mm") or entry.get("auto_mm"),
+                           "contact_mm": record.get("contact_mm", site.get("contact_mm")), "previous_contact_mm": site.get("previous_contact_mm"),
+                           "size_mm": record.get("size_mm") or entry.get("size_mm") or entry.get("auto_mm"),
                            "built_clearance_mm": max(clearance, entry.get("fit_clearance", clearance)),
                            "pinned": bool(entry.get("pin_mm") or site.get("pin_mm")),
                            "pivot_mm": point, "motion_axis": axis, "issues": issues,

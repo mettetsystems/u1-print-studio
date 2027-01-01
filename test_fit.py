@@ -30,6 +30,68 @@ class FitCheck(unittest.TestCase):
                  "child": "arm", "contact_mm": [5, 0, 0], "axis": [1, 0, 0]}
         return {"joints": [entry]}, {"files": files, "frames": frames}
 
+    def test_recessed_template_torso(self):
+        import joint_build as jb
+        import joint_catalog as jc
+        for height in (120, 177.8, 240):
+            plan = jc.draft_plan("human figure", size_mm=height)
+            notes = []
+            bodies, hardware, seams = jb._template_torso(plan, .25, notes)
+            self.assertEqual(notes, [])
+            self.assertEqual(len(seams), 2)
+            pin, = hardware["abdomen"]
+            for name, solid in bodies.items():
+                self.assertEqual(len(solid.decompose()), 1)
+                mesh = jb.to_mesh(solid)
+                self.assertTrue(mesh.is_volume)
+                for dim in (0, 2):
+                    self.assertGreater(pin.bounds[0, dim], mesh.bounds[0, dim])
+                    self.assertLess(pin.bounds[1, dim], mesh.bounds[1, dim])
+            for other in ("chest", "pelvis"):
+                self.assertGreater(bodies["abdomen"].min_gap(bodies[other], 1), .2)
+
+    def test_sculpted_torso_seams(self):
+        import joint_catalog as jc
+        import joint_assembly as ja
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = jc.draft_plan("human figure")
+            parts = []
+            for i, (x, w, bottom, top) in enumerate([
+                    (0,20,90,135), (0,14,76,90), (0,17,60,76),
+                    (0,10,135,158), (-10,7,0,60), (10,7,0,60)]):
+                path = root / f"{i}.stl"
+                mesh = _box(path, (2*w, 20, top-bottom), (x,0,(bottom+top)/2))
+                lo, hi = mesh.bounds.tolist()
+                parts.append(dict(name=str(i), file=path.name, lo=lo, hi=hi))
+            jc.attach_parts(plan, parts)
+            plan["joints"] = [e for e in plan["joints"] if e["name"] in ("torso", "waist")]
+            self.assertEqual([e["joint"] for e in plan["joints"]], ["hinge", "ball"])
+            for e in plan["joints"]:
+                e["contact_mm"][:2] = [13, 9]
+            records = {}
+            bodies, hardware, notes = ja.assemble(plan, root, placements=records)
+            self.assertEqual(notes, [])
+            for e in plan["joints"]:
+                record, = records[e["id"]]
+                self.assertEqual(record["issues"], [])
+                self.assertEqual(record["pivot_mm"][:2], [0, 0])
+                self.assertLess(record["size_mm"], 8)
+            self.assertEqual(len(hardware["torso"]), 1)
+            self.assertTrue(bodies["abdomen"].is_volume)
+
+    def test_no_external_fallback_for_oversize_torso(self):
+        import joint_build as jb
+        import joint_catalog as jc
+        plan = jc.draft_plan("human figure")
+        for entry in plan["joints"]:
+            if jb.torso_joint(entry):
+                entry["size_mm"] = 30
+        notes = []
+        bodies, hardware = jb.template_bodies(plan, notes)
+        self.assertEqual(len(notes), 2)
+        self.assertFalse(hardware["abdomen"])
+
     def test_continuous_flexure(self):
         import joint_assembly
         with tempfile.TemporaryDirectory() as tmp:

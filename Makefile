@@ -116,11 +116,12 @@ test-ui: ## Test viewer and parts planner
 	node viewer.test.js
 	node sheet.test.js
 	node pod/markup.test.js
+	node pod/editor.test.js
 	node pod/health.test.js
 
 # CadQuery unit tests plus cad_tools.py --test (STEP round trips).
 test-cad: ## Test CPU studio, geometry and STEP exports
-	.cad/bin/python -m unittest test_local test_joints test_fit test_print_tools
+	.cad/bin/python -m unittest test_local test_joints test_fit test_editor test_character test_print_tools
 	.cad/bin/python cad_tools.py --test
 
 # GPU environment smoke test. pipeline.py --test exports STL without inference.
@@ -274,3 +275,16 @@ PROFILE ?= balanced
 setup-profile: ## Download one image profile after setup-text (PROFILE=fast|balanced|quality|legacy)
 	@test -x .text/bin/python || { echo "Run make setup-text first"; exit 1; }
 	.text/bin/python image_profiles.py "$(PROFILE)"
+
+.PHONY: benchmark-viewer
+benchmark-viewer: ## Measure CPU picking and transform costs on three model sizes
+	node pod/benchmark-viewer.js
+
+.PHONY: frames
+frames: ## Build eight 177.8 mm torso kits and their armored variants
+	.cad/bin/python frame_library.py
+
+.PHONY: slice-frames
+slice-frames: ## Slice a generated torso library adaptively with staged U1 Orca (KITS=folder)
+	@test -f "$(KITS)/kits.json" || { echo 'Supply KITS=folder from make frames'; exit 1; }
+	.cad/bin/python slice_frames.py "$(KITS)"

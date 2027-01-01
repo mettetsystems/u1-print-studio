@@ -129,6 +129,8 @@ def list_downloads(job_id=None):
     def add(path):
         """Append one download row if the path is a real, unseen project file."""
         # Skip missing files, project markers, paths that escape the repo, and duplicates.
+        if any(part.startswith(".fit-") for part in path.parts):
+            return
         if not path.is_file() or path.name in {".gitkeep", ".project"}:
             return
         try:

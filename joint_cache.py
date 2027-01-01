@@ -13,11 +13,11 @@ VERSION = hashlib.sha256(b''.join(Path(__file__).with_name(name).read_bytes() fo
     ('joint_build.py', 'joint_assembly.py', 'joint_placement.py', 'joint_catalog.py', 'joint_cache.py'))).digest()
 
 
-def fitted(build, parent, child, kind, point, direction, size, clearance, record):
+def fitted(build, parent, child, kind, point, direction, size, clearance, record, **options):
     # Inputs include earlier Booleans on *these* bodies. Unrelated chains can
     # reuse their meshes even when a different joint has changed.
     digest = hashlib.sha256(VERSION)
-    digest.update(json.dumps([kind, point, direction, size, clearance]).encode())
+    digest.update(json.dumps([kind, point, direction, size, clearance, options]).encode())
     for solid in (parent, child):
         mesh = solid.to_mesh()
         digest.update(str(mesh.vert_properties.shape).encode())
@@ -36,7 +36,7 @@ def fitted(build, parent, child, kind, point, direction, size, clearance, record
         except (ValueError, OSError, KeyError, EOFError, zipfile.BadZipFile):
             pass
     frame = {}
-    a, b, hardware = build(parent, child, kind, point, direction, size, clearance, frame)
+    a, b, hardware = build(parent, child, kind, point, direction, size, clearance, frame, **options)
     record.update(frame, cached=False)
     arrays = {}
     for i, body in enumerate([a, b, *hardware]):

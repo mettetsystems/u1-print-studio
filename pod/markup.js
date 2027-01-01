@@ -8,8 +8,8 @@
 //   Bed mm: STL mm plus mesh.offset, which recenters XY onto the 270 mm U1 bed.
 //   View units: (bed mm - viewCenter) / radius, so the camera math is scale-free.
 //   Screen px: orthographic projection of view units, Y flipped for canvas.
-// Compass: north is +Y, east is +X. 90 deg is +Z (toward the top camera),
-// 180 deg is -Z. Same convention as joint_catalog.locate.
+// Axes: +X is right, +Y is away on the top view, +Z is up.
+// The same frame is north +Y and east +X in the joint catalog.
 'use strict'
 // 'use strict' so accidental globals in the viewer fail loudly during development.
 
@@ -175,7 +175,7 @@ function readSTL(buffer) {
   mesh.draw = draw
   // Grid and compass are built in the same view-unit frame as draw.
   mesh.grid = buildGrid(mesh)
-  mesh.compass = buildCompass(mesh)
+  mesh.compass = buildAxes(mesh)
   return mesh
 }
 
@@ -309,18 +309,26 @@ function locate(mesh, point) {
     // Near the pole, drop the compass name so the label is just top or bottom.
     if (planar < 0.45) cardinal = ''
   }
-  return {cardinal, vertical, label: placementLabel(cardinal, vertical)}
+  return {cardinal, vertical, label: `${placementLabel(cardinal, vertical)} · ${axisOffsetLabel(mesh.center, point)} mm`}
 }
 
 // Human-readable placement string for locate() and pin notes.
 // Inputs: cardinal name or '', vertical 90/180/null. Output: label string.
-// Used by locate() and by joints.js when it formats pin notes for the CAD prompt.
+// The viewer shows this as an axis heading: +X, -X, +Y, -Y, +Z or -Z.
 function placementLabel(cardinal, vertical) {
-  // Combined cardinal plus vertical: 'north side of the top face, 90°'.
-  if (vertical && cardinal) return `${cardinal} side of the ${vertical === 90 ? 'top' : 'bottom'} face, ${vertical}°`
-  // Vertical alone: top is toward the camera, bottom is away.
-  if (vertical) return vertical === 90 ? 'top face, 90° toward camera' : 'bottom face, 180° away from camera'
-  return cardinal ? `${cardinal} end` : 'center'
+  if (Number(vertical) === 90) return '+Z'
+  if (Number(vertical) === 180) return '-Z'
+  const axis = {east: '+X', west: '-X', north: '+Y', south: '-Y',
+    northeast: '+X +Y', northwest: '-X +Y', southeast: '+X -Y', southwest: '-X -Y'}
+  return axis[cardinal] || 'center'
+}
+
+// Offset of a surface point from the part center, labelled on X, Y and Z.
+function axisOffsetLabel(center, point) {
+  return ['X', 'Y', 'Z'].map((name, i) => {
+    const delta = point[i] - center[i]
+    return `${name} ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}`
+  }).join(', ')
 }
 
 // Pin arrows use this unit vector. Vertical 90/180 override any compass name.
@@ -352,7 +360,13 @@ const hexRGB = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255
 function setScene(mesh, scene, colors) {
   // Reject and clear mesh.parts so a stale scene cannot linger after a failed attach.
   const last = scene && scene[scene.length - 1]
-  if (!last || scene.length < 2 || (last.start + last.count) * 9 !== mesh.xyz.length) { mesh.parts = null; return false }
+  if (!last || (last.start + last.count) * 9 !== mesh.xyz.length ||
+      scene.some((p,i)=>!Number.isInteger(p.count) || p.count < 1 ||
+        p.start !== (i ? scene[i-1].start + scene[i-1].count : 0))) {
+    mesh.parts = null
+    mesh.blocks = null
+    return false
+  }
   // seen counts parts per group so neighbouring parts of the same group get different shades.
   const seen = {}
   mesh.parts = scene.map(part => {
@@ -452,6 +466,7 @@ function explode(mesh, amount) {
   mesh.shownSize = hi.map((v, i) => v - lo[i])
   mesh.shownMid = hi.map((v, i) => (v + lo[i]) / 2)
   // dirty tells draw() to re-upload mesh.draw on the next WebGL frame.
+  mesh.blocks = null
   mesh.dirty = true
 }
 
@@ -538,45 +553,38 @@ function drawPins(ctx, mesh, pins, view, zoom, width, height) {
   }
 }
 
-// Stroke segments for the compass letters, in a 0..1 box later scaled to 16 mm.
-// Letter strokes in a 0..1 box. buildCompass scales them to 16 mm and offsets by 0.35 so the glyph is centered.
+// Stroke segments for the axis letters, in a 0..1 box later scaled to 12 mm.
 const LETTERS = {
-  N: [[0, 0, 0, 1], [0, 1, 0.7, 0], [0.7, 0, 0.7, 1]],
-  E: [[0.7, 1, 0, 1], [0, 1, 0, 0], [0, 0, 0.7, 0], [0, 0.5, 0.55, 0.5]],
-  S: [[0.7, 1, 0, 1], [0, 1, 0, 0.5], [0, 0.5, 0.7, 0.5], [0.7, 0.5, 0.7, 0], [0.7, 0, 0, 0]],
-  W: [[0, 1, 0.2, 0], [0.2, 0, 0.4, 0.6], [0.4, 0.6, 0.6, 0], [0.6, 0, 0.8, 1]],
+  X: [[0, 0, 0.7, 1], [0, 1, 0.7, 0]],
+  Y: [[0, 1, 0.35, 0.5], [0.7, 1, 0.35, 0.5], [0.35, 0.5, 0.35, 0]],
+  Z: [[0, 1, 0.7, 1], [0.7, 1, 0, 0], [0, 0, 0.7, 0]],
 }
 
-// Build compass lettering and a north arrow in view-unit line buffers.
-// North is drawn separately so the renderer can paint it coral.
-// Letters sit 8 mm outside the bed; each stroke is drawn three times with a
-// 0.5 mm offset so the 1-pixel lines read as a thicker glyph.
-// North letter and arrow go in compass.north so the renderer can paint them coral.
-// Each letter stroke is drawn three times at -0.5, 0, +0.5 mm so a 1 px line reads thicker.
-function buildCompass(mesh) {
+// Build an XYZ triad at the middle of the plate. Each axis is 28 mm long
+// and carries its letter at the tip. The renderer paints X, Y and Z separately.
+function buildAxes(mesh) {
   const {x0, x1, y0, y1, z} = gridBounds(mesh)
-  // Bed center and letter size. gap 8 mm places letters outside the 270 mm square.
-  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, h = 16, gap = 8
-  const north = [], rest = []
-  // Append the three-pass strokes for one compass letter centered at bed-mm (x, y).
-  const letter = (out, key, x, y) => {
-    // Three passes per stroke. Y is flipped in the 0..1 box by (b-0.5) because the letter data is Y-up.
+  const origin = [(x0 + x1) / 2, (y0 + y1) / 2, z]
+  const length = 28
+  const axes = {x: [], y: [], z: []}
+  const tip = {x: [origin[0] + length, origin[1], origin[2]],
+    y: [origin[0], origin[1] + length, origin[2]],
+    z: [origin[0], origin[1], origin[2] + length]}
+  const letter = (out, key, at) => {
     for (const [a, b, c, d] of LETTERS[key]) {
-      for (const o of [-0.5, 0, 0.5]) pushLine(out, mesh, x + (a - 0.35) * h + o, y + (b - 0.5) * h, z, x + (c - 0.35) * h + o, y + (d - 0.5) * h, z)
+      for (const o of [-0.4, 0, 0.4]) {
+        pushLine(out, mesh, at[0] + (a - 0.35) * 12 + o, at[1] + (b - 0.5) * 12, at[2],
+          at[0] + (c - 0.35) * 12 + o, at[1] + (d - 0.5) * 12, at[2])
+      }
     }
   }
-  // N north of the bed, S south, E east, W west.
-  letter(north, 'N', cx, y1 + gap + h / 2)
-  letter(rest, 'S', cx, y0 - gap - h / 2)
-  letter(rest, 'E', x1 + gap + h / 2, cy)
-  letter(rest, 'W', x0 - gap - h / 2, cy)
-  // North arrow: shaft plus two barbs, pointing toward +Y.
-  pushLine(north, mesh, cx, y1, z, cx, y1 - 14, z)
-  pushLine(north, mesh, cx, y1, z, cx - 5, y1 - 7, z)
-  pushLine(north, mesh, cx, y1, z, cx + 5, y1 - 7, z)
-  // Small cross at the bed center.
-  for (const [dx, dy] of [[1, 0], [0, 1]]) pushLine(rest, mesh, cx - dx * 6, cy - dy * 6, z, cx + dx * 6, cy + dy * 6, z)
-  return {north: new Float32Array(north), rest: new Float32Array(rest)}
+  pushLine(axes.x, mesh, ...origin, ...tip.x)
+  pushLine(axes.y, mesh, ...origin, ...tip.y)
+  pushLine(axes.z, mesh, ...origin, ...tip.z)
+  letter(axes.x, 'X', [tip.x[0] + 8, tip.x[1], tip.x[2]])
+  letter(axes.y, 'Y', [tip.y[0], tip.y[1] + 8, tip.y[2]])
+  letter(axes.z, 'Z', [tip.z[0], tip.z[1], tip.z[2] + 8])
+  return {x: new Float32Array(axes.x), y: new Float32Array(axes.y), z: new Float32Array(axes.z)}
 }
 
 // Convert STL mm to bed mm by adding the centering offset. Z is unchanged.
@@ -624,14 +632,45 @@ function buildGrid(mesh) {
 // original STL coordinate so pins stay in model space after the explode slider moves.
 // CPU pick: no GPU readback. Every triangle is projected; the closest screen hit wins.
 // Projection uses exploded shown positions. The returned point is original STL mm so pins stay in model space.
+// Contiguous triangle blocks allow cheap orthographic rejection without
+// copying the vertex buffer. Rebuild only when geometry or explode changes.
+function pickBlocks(xyz) {
+  const blocks = []
+  for (let start = 0; start < xyz.length; start += 9*128) {
+    const end = Math.min(xyz.length, start+9*128)
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (let i=start; i<end; i++) {
+      const j = i%3
+      lo[j] = Math.min(lo[j], xyz[i])
+      hi[j] = Math.max(hi[j], xyz[i])
+    }
+    blocks.push({start, end, mid: lo.map((v,i)=>(v+hi[i])/2), half: lo.map((v,i)=>(hi[i]-v)/2)})
+  }
+  return blocks
+}
+
+function candidateBlocks(mesh, view, zoom, width, height, px, py) {
+  const shown = mesh.parts ? mesh.shown : mesh.xyz
+  if (!mesh.blocks) mesh.blocks = pickBlocks(shown)
+  const k = viewScale(zoom,width,height)/(2*mesh.radius)
+  const a = view.map(row=>row.map(v=>Math.abs(v)*k))
+  const extent = (r,h)=>r[0]*h[0]+r[1]*h[1]+r[2]*h[2]
+  return mesh.blocks.filter(({mid,half})=>{
+    const [x,y] = projectPoint(mesh, view, zoom, width, height,
+      ...meshViewXYZ(mesh,...mid))
+    return Math.abs(px-x)<=extent(a[0],half)+1e-6 && Math.abs(py-y)<=extent(a[1],half)+1e-6
+  })
+}
+
 function hitTest(mesh, yaw, pitch, zoom, width, height, px, py) {
   const view = camera(yaw, pitch)
   // shown is exploded vertices when parts exist, otherwise the original xyz.
   const shown = mesh.parts ? mesh.shown : mesh.xyz
   let best = null, bestZ = Infinity
   mesh.hitPart = null
-  // Walk triangles as 9-float groups.
-  for (let i = 0; i < mesh.xyz.length; i += 9) {
+  for (const block of candidateBlocks(mesh, view, zoom, width, height, px, py))
+  for (let i = block.start; i < block.end; i += 9) {
+    if (mesh.only && !mesh.only.has(partAt(mesh, i / 9)?.name)) continue
     const pts = []
     // Project exploded bed-mm positions, but keep original STL xyz in slots 3..5 for the returned hit.
     for (let k = 0; k < 3; k++) {
@@ -712,20 +751,20 @@ function initMarkupViewer(canvas) {
     // Shader source stays uncommented inside the string literals.
     meshProg = gl.createProgram()
     gl.attachShader(meshProg, compile(gl, gl.VERTEX_SHADER, [
-      'attribute vec3 p;attribute vec3 n;uniform mat3 r;uniform vec2 scale;uniform vec3 pan;varying vec3 vn;',
-      'void main(){vec3 v=r*(p-pan);vn=r*n;gl_Position=vec4(v.x*scale.x,v.y*scale.y,v.z*0.5,1.0);}',
+      'attribute vec3 p;attribute vec3 n;uniform mat3 r;uniform vec2 scale;uniform vec3 pan;uniform mat3 linear,normalMat;uniform vec3 shift;uniform vec4 clip;varying vec3 vn;varying float cut;',
+      'void main(){vec3 v=r*(linear*p+shift-pan);vn=r*normalMat*n;cut=dot(clip,vec4(p,1.));gl_Position=vec4(v.x*scale.x,v.y*scale.y,v.z*0.5,1.0);}',
     ].join('')))
     gl.attachShader(meshProg, compile(gl, gl.FRAGMENT_SHADER, [
-      'precision mediump float;uniform vec3 color;varying vec3 vn;',
+      'precision mediump float;uniform vec3 color;uniform float opacity;varying vec3 vn;varying float cut;',
       'void main(){',
-      'vec3 N=normalize(vn);',
+      'if(cut>0.)discard;vec3 N=normalize(vn);',
       'vec3 key=normalize(vec3(0.38,0.62,0.78));',
       'vec3 fill=normalize(vec3(-0.58,0.18,0.42));',
       'float kd=abs(dot(N,key));',
       'float fd=abs(dot(N,fill));',
       'float rim=pow(1.0-abs(N.z),2.0);',
       'vec3 lit=color*(0.26+0.64*kd+0.22*fd)+vec3(0.10,0.14,0.08)*rim;',
-      'gl_FragColor=vec4(lit,1.0);',
+      'gl_FragColor=vec4(lit,opacity);',
       '}',
     ].join('')))
     gl.linkProgram(meshProg)
@@ -745,6 +784,11 @@ function initMarkupViewer(canvas) {
     normalAttrib = gl.getAttribLocation(meshProg, 'n')
     lineAttrib = gl.getAttribLocation(lineProg, 'p')
     meshUniforms = {
+      linear: gl.getUniformLocation(meshProg,'linear'),
+      normal: gl.getUniformLocation(meshProg,'normalMat'),
+      shift: gl.getUniformLocation(meshProg,'shift'),
+      clip: gl.getUniformLocation(meshProg,'clip'),
+      opacity: gl.getUniformLocation(meshProg,'opacity'),
       r: gl.getUniformLocation(meshProg, 'r'),
       scale: gl.getUniformLocation(meshProg, 'scale'),
       color: gl.getUniformLocation(meshProg, 'color'),
@@ -812,6 +856,12 @@ function initMarkupViewer(canvas) {
     pinCtx.setTransform(overlay.width / width, 0, 0, overlay.height / height, 0, 0)
     // Labels only for multi-part meshes when the Names checkbox is on. Pins draw even on a plain mesh.
     const view = cam()
+    if (editing) {
+      const r = camera(yaw,pitch)
+      const project = p=>projectPoint(view,r,zoom,width,height,...p.map((v,i)=>v+mesh.offset[i]))
+      editing.overlay(pinCtx,project)
+      return
+    }
     if (mesh.parts && labels) drawLabels(pinCtx, view, camera(yaw, pitch), zoom, width, height)
     if (pins.length) drawPins(pinCtx, view, pins, camera(yaw, pitch), zoom, width, height)
   }
@@ -835,6 +885,27 @@ function initMarkupViewer(canvas) {
   // when the mesh object changes or explode() marked it dirty. The 2D path
   // painter-sorts triangles by average depth because it has no depth buffer.
     // Overlay first so labels and pins sit on top of the mesh.
+  let editing = null, pendingFrame = 0
+  function requestDraw() {
+    if (!pendingFrame) pendingFrame = requestAnimationFrame(()=>{ pendingFrame = 0; draw() })
+  }
+  const identity = [[1,0,0],[0,1,0],[0,0,1]]
+  function displayPart(p) {
+    const effect = editing?.effect(p)
+    const a = effect?.linear || identity
+    const b = effect?.shift || [0,0,0]
+    const center = mesh.viewCenter.map((v,i)=>v-mesh.offset[i])
+    const dot = (r,v)=>r[0]*v[0]+r[1]*v[1]+r[2]*v[2]
+    const t = a.map((row,i)=>(dot(row,center)+b[i]-center[i])/mesh.radius)
+    const plane = effect?.plane
+    gl.uniformMatrix3fv(meshUniforms.linear,false,columnMajor(a))
+    gl.uniformMatrix3fv(meshUniforms.normal,false,columnMajor(effect?.normal || identity))
+    gl.uniform3fv(meshUniforms.shift,t)
+    gl.uniform4fv(meshUniforms.clip,plane ? [...plane.n,(dot(plane.n,center)-dot(plane.n,plane.p))/mesh.radius] : [0,0,0,-1])
+    gl.uniform1f(meshUniforms.opacity,effect?.opacity ?? 1)
+    gl.uniform3fv(meshUniforms.color,effect?.active ? [1,.67,.24] : p.rgb)
+    gl.drawArrays(gl.TRIANGLES,p.start*3,p.count*3)
+  }
   function draw() {
     paintPins()
     // No mesh yet: leave the cleared overlay and return.
@@ -852,8 +923,9 @@ function initMarkupViewer(canvas) {
       // Centimetre grid, millimetre ticks, compass rest, then coral north.
       drawLines(mesh.grid.cm, [0.42, 0.68, 0.58])
       drawLines(mesh.grid.mm, [0.28, 0.48, 0.42])
-      drawLines(mesh.compass.rest, [0.85, 0.92, 0.88])
-      drawLines(mesh.compass.north, [1.0, 0.45, 0.35])
+      drawLines(mesh.compass.x, [0.95, 0.35, 0.32])
+      drawLines(mesh.compass.y, [0.45, 0.82, 0.38])
+      drawLines(mesh.compass.z, [0.35, 0.62, 0.98])
       gl.useProgram(meshProg)
       if (lineAttrib >= 0) gl.disableVertexAttribArray(lineAttrib)
       // Re-upload positions when the mesh object changed or explode() marked dirty.
@@ -875,14 +947,19 @@ function initMarkupViewer(canvas) {
       if (mesh.parts) {
         // One draw call per part so each group can have its own color.
         for (const p of mesh.parts) {
-          gl.uniform3fv(meshUniforms.color, p.rgb)
-          gl.drawArrays(gl.TRIANGLES, p.start * 3, p.count * 3)
+          if (!editing || editing.visible(p) && !editing.ghost(p)) displayPart(p)
         }
-      // Plain mesh: one draw of every triangle.
+        if (editing?.transparent) {
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+          gl.depthMask(false)
+          for (const p of mesh.parts) if (editing.visible(p) && editing.ghost(p)) displayPart(p)
+          gl.depthMask(true)
+          gl.disable(gl.BLEND)
+        }
         return
       }
-      gl.uniform3f(meshUniforms.color, color[0], color[1], color[2])
-      gl.drawArrays(gl.TRIANGLES, 0, mesh.draw.length / 3)
+      displayPart({rgb:color,start:0,count:mesh.draw.length/9})
       return
     // 2D fallback: no depth buffer, so triangles are painter-sorted by average camera depth.
     }
@@ -920,8 +997,9 @@ function initMarkupViewer(canvas) {
     mesh = cam()
     strokeGrid(mesh.grid.cm, '#6bad94')
     strokeGrid(mesh.grid.mm, '#477a6b')
-    strokeGrid(mesh.compass.rest, '#d9ebe0')
-    strokeGrid(mesh.compass.north, '#ff7359')
+    strokeGrid(mesh.compass.x, '#f25a52')
+    strokeGrid(mesh.compass.y, '#73d162')
+    strokeGrid(mesh.compass.z, '#5a9ef0')
     // Project exploded shown vertices. Lighting uses the original face normal.
     for (let i = 0; i < mesh.xyz.length; i += 9) {
       const pts = [0, 1, 2].map(k => {
@@ -953,14 +1031,23 @@ function initMarkupViewer(canvas) {
     }
   }
   // pointerdown captures the pointer so orbit continues if the cursor leaves the canvas.
-  canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); drag = e })
+  canvas.addEventListener('pointerdown', e => {
+    canvas.setPointerCapture(e.pointerId)
+    if (editing?.start(e)) return
+    drag = {x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,moved:false}
+  })
+  canvas.addEventListener('pointercancel',()=>{drag=null;editing?.stop()})
   // pointerup: travel under 5 px is a click. Longer travel was an orbit and does not select.
   canvas.addEventListener('pointerup', e => {
     // A short pointer travel counts as a click; longer travel was an orbit drag.
-    if (drag && Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 5 && mesh) {
+    editing?.stop()
+    if (drag && !drag.moved && !editing?.pending && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5 && mesh) {
       // Hit test in CSS pixels. cam() applies pan so the pick matches the drawn mesh.
       const rect = canvas.getBoundingClientRect()
       const view = cam()
+      mesh.blocks ||= pickBlocks(mesh.parts ? mesh.shown : mesh.xyz)
+      view.blocks = mesh.blocks
+      view.only = editing ? new Set(mesh.parts.filter(p=>editing.visible(p) && !editing.ghost(p)).map(p=>p.name)) : null
       const hit = hitTest(view, yaw, pitch, zoom, canvas.clientWidth, canvas.clientHeight, e.clientX - rect.left, e.clientY - rect.top)
         // Round hit_mm to 0.001 mm. Part clicks locate() against that part's own bbox.
         // The studio listens for this select event on #modelView.
@@ -968,6 +1055,7 @@ function initMarkupViewer(canvas) {
         selected = hit
         const part = view.hitPart
         // locate() on a part uses that part's own bbox so "north" is local to the part.
+        if (editing) { editing.pick(part,hit); drag=null; requestDraw(); return }
         canvas.dispatchEvent(new CustomEvent('select', {detail: {hit_mm: hit.map(v => Math.round(v * 1000) / 1000),
           where: part ? locate({center: part.mid, size: part.size}, hit) : locate(mesh, hit), object: part ? part.name : ''}}))
         draw()
@@ -977,14 +1065,16 @@ function initMarkupViewer(canvas) {
   })
   // pointermove while dragging: yaw follows X, pitch follows Y and is clamped to +/- 90 degrees.
   canvas.addEventListener('pointermove', e => {
-    if (!drag) return
-    yaw -= (e.clientX - drag.clientX) * 0.01
-    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch - (e.clientY - drag.clientY) * 0.01))
-    drag = e
-    draw()
+    if (!drag) {editing?.move(e); return}
+    drag.moved ||= Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>=5
+    if (!drag.moved) return
+    yaw -= (e.clientX - drag.px) * 0.01
+    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch - (e.clientY - drag.py) * 0.01))
+    drag.px=e.clientX; drag.py=e.clientY
+    requestDraw()
   })
   // wheel zoom is exponential so each notch is a constant ratio. preventDefault stops page scroll.
-  canvas.addEventListener('wheel', e => { e.preventDefault(); zoom *= Math.exp(-e.deltaY * 0.0015); draw() }, {passive: false})
+  canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(.05,Math.min(120,zoom*Math.exp(-e.deltaY*.0015))); requestDraw() }, {passive: false})
   // ResizeObserver redraws when the card width changes, including workspace switches.
   new ResizeObserver(resize).observe(canvas)
   resize()
@@ -995,8 +1085,10 @@ function initMarkupViewer(canvas) {
     // A newer load() increments loading so a stale response is dropped (returns null).
     async load(url, scene) {
       const ticket = ++loading
+      editing = null
       // Non-OK download (missing STL) throws; loadSelected() catches and clears selectedFile.
       const response = await fetch(url)
+      if (ticket !== loading) return null
       if (!response.ok) throw Error('Could not load STL')
       const bytes = await response.arrayBuffer()
       // A newer load already started: return null so the caller does not treat this mesh as current.
@@ -1016,6 +1108,9 @@ function initMarkupViewer(canvas) {
       resize()
       return mesh
     },
+    webgl: Boolean(gl),
+    edit(controller) { editing=controller; requestDraw() },
+    redraw: requestDraw,
     // Re-run explode and reframing after the Joints tab slider moves.
     // Slider moves call this. No-op on a plain mesh.
     setExplode(amount) { if (mesh && mesh.parts) { explode(mesh, amount); frame(); draw() } },
@@ -1048,4 +1143,4 @@ function initMarkupViewer(canvas) {
 // initMarkupViewer is browser-only; Node tests import readSTL, hitTest, camera, explode.
 // Browser pages get window.u1markup. Node tests import the math helpers via module.exports.
 if (typeof window !== 'undefined') window.u1markup = {readSTL, hitTest, buildGrid, initMarkupViewer, locate, placementLabel}
-else module.exports = {readSTL, hitTest, buildGrid, faceNormal, camera, projectPoint, locate, TOP_VIEW, headingVector, setScene, explode}
+else module.exports = {readSTL, hitTest, buildGrid, faceNormal, camera, projectPoint, locate, TOP_VIEW, headingVector, setScene, explode, placementLabel}

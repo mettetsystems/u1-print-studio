@@ -501,7 +501,7 @@ def latest_user_text(messages):
 
 
 # Tools kept when sandbox.json has "dev": true, to fit a smaller context window.
-COMPACT_TOOLS = {"inspect_stl", "adjust_stl", "boolean_stl", "add_joint", "locate_on_object", "joint_draft",
+COMPACT_TOOLS = {"fit_character", "inspect_stl", "adjust_stl", "boolean_stl", "add_joint", "locate_on_object", "joint_draft",
                  "list_joints", "write_file", "run_cadquery", "read_file", "import_stl", "export_stl"}
 
 
@@ -539,7 +539,8 @@ def compact_system(job_id, query):
         "Use locate_on_object to turn those words into coordinates and add_joint to attach a joint. "
         "add_joint names its own output file. Never move an object with adjust_stl to imitate a joint. "
         "Pinned joints in the draft are exact spots the user chose. Apply all pinned notes in one pass. "
-        "Mirrored pairs share one joint entry; split a part only on request with joint_draft guide 'split <part>'. "
+        "For subframes or snap-on character shells use fit_character on the selected upright STL. Report warnings. "
+        "For conventional drafts only, mirrored pairs share one joint entry; split a part only on request with joint_draft guide 'split <part>'. "
         "Use joint_draft to create, guide or build the project's joint plan. "
         "Check finished wall samples, combined poses, gravity and peak moments. Keep unknown capacity explicit. "
         "Inspect plate warnings and G-code, and require Orca preview before printing. "

@@ -1200,6 +1200,11 @@ async def pipeline_image(request: Request):
 # Joint catalog and per-project articulation actions
 # ---------------------------------------------------------------------------
 
+async def editor_script(_request):
+    return Response((HERE / "editor.js").read_text(encoding="utf-8"),
+                    media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+
 async def joints_script(_request):
     """GET /joints.js — serve the joints workspace script, uncached."""
     text = (HERE / "joints.js").read_text(encoding="utf-8")
@@ -1262,14 +1267,24 @@ async def project_joints_action(request: Request):
     job_id, action = request.path_params["id"], request.path_params["action"]
     if not open_store().get_job(job_id):
         return JSONResponse({"error": "Unknown project"}, 404)
-    if not design_request_allowed(job_id):
-        return JSONResponse({"error": "Switch to Agentic CAD or finish the image pipeline before planning joints"}, 422)
     payload = await request.json()
+    if not design_request_allowed(job_id):
+        # An explicit conversion of the reviewed reconstruction can skip PartCrafter.
+        from artifacts import load_state
+        mesh = load_state(job_id).get("mesh_file")
+        if action != "character" or not mesh or payload.get("model") != mesh:
+            return JSONResponse({"error": "Select the project reconstruction or switch to Agentic CAD"}, 422)
     lock = turn_lock(job_id)
     if lock.locked():
         return JSONResponse({"error": TURN_BUSY}, 409)
     async with lock:
         try:
+            if action == "character":
+                result = await asyncio.to_thread(joint_plan.fit_character, job_id, payload.get("model"),
+                    payload.get("preset","auto"),payload.get("armored",False),
+                    payload.get("height",177.8),payload.get("up","auto"))
+                append_conversation(job_id,"agent",result["message"]+" "+result["report"],channel="cad")
+                return JSONResponse(result)
             if action == "draft":
                 plan = await asyncio.to_thread(joint_plan.create_draft, job_id, payload.get("description") or "",
                                                payload.get("family") or "auto", payload.get("source") or "auto",
@@ -1385,6 +1400,7 @@ app = Starlette(routes=[Route('/plate/{action}', plate_request, methods=['POST']
     Route("/api/settings", settings_save, methods=["POST"]),
     Route("/sheet.js", lambda _r: FileResponse(HERE.parent / "sheet.js", media_type="text/javascript")),
     Route("/joints.js", joints_script),
+    Route("/editor.js", editor_script),
     Route("/joints/{kind}.svg", joint_icon),
     Route("/api/joints", joints_catalog),
     Route("/api/projects/{id}/joints", project_joints),

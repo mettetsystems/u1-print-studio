@@ -88,7 +88,7 @@ def list_models():
         if not root.is_dir():
             continue
         for path in sorted(root.rglob("*.stl")):
-            if not looks_like_stl(path):
+            if any(part.startswith(".fit-") for part in path.parts) or not looks_like_stl(path):
                 continue
             files.append({
                 "path": str(path.relative_to(project_root())),

@@ -277,6 +277,15 @@ def add_joint(stl: str, joint: str, direction: str = "", vertical: int = 0, size
     return report
 
 
+@server.tool()
+def fit_character(stl_path: str, preset: str = "auto", armored: bool = False,
+                  height: float = 177.8, up: str = "auto") -> dict:
+    """Fit a closed upright character STL in A or T pose to a subframe. Generate segmented
+    shells, locking clips and motion report. Use auto or a profile name like Women / Pear or
+    Men / Athletic. Supply standing height in mm (150–240) and auto, Y or Z up."""
+    return _joints().fit_character(_job(),stl_path,preset,armored,height,up)
+
+
 # Project joint draft: create, guide, build, or show. Requires _job().
 # Unknown action falls through to show.
 @server.tool()
