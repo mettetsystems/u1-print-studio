@@ -72,7 +72,10 @@ def _geometry(job):
             raise RuntimeError("Joint geometry needs manifold3d. Run make setup.")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
         import gen_settings
-        json.dump({"root": str(project_root()), "tuning": gen_settings.overrides("joints"), **job}, handle)
+        tuning = dict(gen_settings.overrides("joints"))
+        if job.get("clearance") is not None:
+            tuning["clearance"] = job["clearance"]
+        json.dump({"root": str(project_root()), "tuning": tuning, **job}, handle)
     try:
         done = subprocess.run([python, str(APP / "joint_build.py"), handle.name], capture_output=True, text=True, timeout=600)
     finally:
@@ -675,25 +678,49 @@ def build(job_id, only=""):
     """Write printable STLs for the current draft into a new build folder.
 
     only may name one object. Records frames so later pins on those files
-    map back. Does not re-render the preview (render=False).
+    map back. Does not re-render the preview (render=False). After each
+    build, PyBullet checks joint fit. Failed unpinned joints are revised
+    and rebuilt, up to one revision per current part.
     """
+    import gen_settings
+    import joint_fit
     plan = _require(job_id)
     folder, slug = _folder(job_id)
-    n = plan.get("builds", 0) + 1
-    while (folder / f"{slug}-build-{n:02d}").exists():
-        n += 1
-    prefix = f"{slug}-build-{n:02d}"
-    result = _geometry({"op": "build", "plan": plan, "out": str(folder / prefix), "prefix": prefix, "only": only})
-    files = [_rel(f) for f in result["files"]]
-    plan["builds"] = n
-    plan["built"] = files
-    for path, frame in result.get("frames", {}).items():
-        plan.setdefault("frames", {})[_rel(path)] = frame
+    budget = joint_fit.part_budget(plan)
+    clearance = float(plan.get("fit_clearance") or gen_settings.overrides("joints").get("clearance") or 0.25)
+    revisions = 0
+    report = None
+    files, notes = [], []
+    while True:
+        n = plan.get("builds", 0) + 1
+        while (folder / f"{slug}-build-{n:02d}").exists():
+            n += 1
+        prefix = f"{slug}-build-{n:02d}"
+        result = _geometry({"op": "build", "plan": plan, "out": str(folder / prefix), "prefix": prefix,
+                            "only": only, "clearance": clearance})
+        files = [_rel(f) for f in result["files"]]
+        notes = result.get("notes", [])
+        plan["builds"] = n
+        plan["built"] = files
+        for path, frame in result.get("frames", {}).items():
+            plan.setdefault("frames", {})[_rel(path)] = frame
+        report = joint_fit.check_build(plan, result, clearance)
+        report["revision"] = revisions
+        report["budget"] = budget
+        joint_fit.write_report(folder / prefix, report)
+        plan["fit"] = report
+        if report["ok"] or revisions >= budget:
+            break
+        if not joint_fit.revise(plan, report, clearance):
+            break
+        revisions += 1
+        clearance = float(plan.get("fit_clearance") or clearance)
     save_plan(job_id, plan, render=False)
     store = open_store()
     for f in files:
         store.write(job_id, "file", f, f, exact=True)
-    return {"files": files, "notes": result.get("notes", []), "plan": plan}
+    store.write(job_id, "decision", "joint_fit", report["summary"], exact=True)
+    return {"files": files, "notes": notes, "plan": plan, "fit": report, "revisions": revisions, "budget": budget}
 
 
 def coupon(job_id, joint, size=None):
@@ -734,4 +761,6 @@ def context(job_id):
         lines.append("Draft objects: " + ", ".join(files[:24]))
     if plan.get("preview"):
         lines.append(f"Joint draft preview: {plan['preview']}")
+    if plan.get("fit"):
+        lines.append(plan["fit"].get("summary") or "")
     return "\n".join(lines)

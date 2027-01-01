@@ -1285,7 +1285,13 @@ async def project_joints_action(request: Request):
                                      "message": f"Applied {len(entries)} pin{'s' if len(entries) != 1 else ''} in one pass."})
             if action == "build":
                 result = await asyncio.to_thread(joint_plan.build, job_id, payload.get("objects") or payload.get("object") or "")
-                result["message"] = "\n".join([f"Built {len(result['files'])} object file(s) with prototype joints. Print a fit coupon first.", *result["notes"]])
+                fit = result.get("fit") or {}
+                result["message"] = "\n".join([
+                    f"Built {len(result['files'])} object file(s) with prototype joints. Print a fit coupon first.",
+                    fit.get("summary") or "",
+                    f"Fit revisions: {result.get('revisions', 0)} of {result.get('budget', 0)}.",
+                    *result["notes"],
+                ])
                 append_conversation(job_id, "agent", result["message"], channel="cad")
                 return JSONResponse(result)
             if action == "sample":

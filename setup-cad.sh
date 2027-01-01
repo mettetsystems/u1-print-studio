@@ -17,7 +17,7 @@ fi
 
 # CadQuery 2.x plus the MCP SDK, ASGI stack used by studio helpers, manifold3d
 # for solids, and mesh/science libraries used by cad_tools.py and inspect paths.
-.cad/bin/python -m pip install 'cadquery>=2.5,<3' 'mcp>=1.9,<2' starlette uvicorn manifold3d trimesh scipy networkx pillow python-multipart httpx 'langgraph>=0.2,<2' langgraph-checkpoint-sqlite
+.cad/bin/python -m pip install 'cadquery>=2.5,<3' 'mcp>=1.9,<2' starlette uvicorn manifold3d trimesh scipy networkx pillow python-multipart httpx 'langgraph>=0.2,<2' langgraph-checkpoint-sqlite 'pybullet>=3.2,<4'
 
 # Fail if installed distributions have broken requirements.
 .cad/bin/python -m pip check

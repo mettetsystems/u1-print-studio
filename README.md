@@ -58,7 +58,7 @@ Studio discovers this server automatically. To also expose the headless server t
 
 ### OrcaSlicer
 
-The bundled Orca MCP supports status checks, support ranking and file-only slicing. On the CPU desktop it detects a native executable or the installed `com.orcaslicer.OrcaSlicer` Flatpak. The Flatpak runs with networking disabled. To select a native slicer use `make run ORCA_BIN=/absolute/path/to/orca-slicer`. The separate Codex registration target takes an MCP server executable.
+The bundled Orca MCP supports status checks, support ranking and file-only slicing. Run `make setup-orca` to download the official Snapmaker Orca 2.4.3 Linux AppImage, verify its SHA-256, and extract it under `vendor/orca`. That staged tree is required by `make install`, `make pod-build` and `make pod`. The pod mounts `vendor/orca` at `/opt/orca`. On the CPU desktop the same tree is used first; a native `ORCA_BIN` or the installed `com.orcaslicer.OrcaSlicer` Flatpak still works there. The Flatpak runs with networking disabled and cannot be mounted into the pod. To select a different native slicer use `ORCA_BIN=/absolute/path/to/orca-slicer`. The separate Codex registration target takes an MCP server executable.
 
 Run `make test-orca` to generate a temporary spacer, verify the STL volume and STEP output, rank orientations and check for actual G-code motion commands. Its diagnostic preset is disposable. For real work use a configured 3MF or put your exported machine, process and filament JSON profiles under `inputs/`. Ask the assistant to pass machine and process paths in `settings` and material paths in `filaments` to `slice_model`. Bare STL defaults can fail on Orca 2.5. Check the machine, material and toolpath preview in Orca before printing. No MCP tool starts a print.
 
@@ -102,12 +102,13 @@ Under **Service status**, **Image service** reports the host model and **Last dr
 
 `make setup` checks the CPU installation, MCP sources and available local runtimes and models. Missing optional assets appear with setup hints. To enforce specific host requirements, use e.g. `make setup U1_REQUIRED_ASSETS=blender,freecad,orca`. The same option works with `make pod-build`.
 
-Before stopping services, `make pod-build` checks required sources and any configured Orca and GGUF mounts. Inside the image it checks Python, Blender, FreeCAD, llama-server and the MCP tools, including an actual FreeCAD export. Host GPU environments, weights and vendor directories stay outside the image. A host Flatpak installation of Orca works for the CPU studio. For pod slicing configure a compatible executable with `ORCA_BIN` during `make install`. Asset checks verify file presence and permissions. Use the integration tests to verify operation.
+Before stopping services, `make pod-build` stages Snapmaker Orca if needed and checks required sources plus the Orca and GGUF mounts. Inside the image it checks Python, Blender, FreeCAD, llama-server and the MCP tools, including an actual FreeCAD export. Host GPU environments, weights and vendor directories stay outside the image. A host Flatpak installation of Orca works for the CPU studio. Pod slicing uses the extracted `vendor/orca` tree from `make setup-orca`. Asset checks verify file presence and permissions. Use the integration tests to verify operation.
 
 ### Verification and recovery
 
 | Command | Purpose |
 |---|---|
+| `make setup-orca` | Download, verify and extract Snapmaker Orca into vendor/orca |
 | `make check-vendors` | Inspect host assets without installing anything |
 | `make check-pod-assets` | Check build inputs and host mounts without stopping services |
 | `make doctor` | Check the CPU environment and list optional GPU assets |
@@ -116,6 +117,7 @@ Before stopping services, `make pod-build` checks required sources and any confi
 | `make test` | Run the CPU suite including recovery and stress tests |
 | `make test-recovery` | Exercise restart recovery, cancellation, warm workers and GPU handoff using test doubles |
 | `make test-stress` | Check concurrent submissions, duplicate approvals and discovery caching |
+| `make test-fit` | Check PyBullet joint fit reports and the part-count revision budget |
 | `make test-mcp` | Verify CAD exports and the CPU assistant using real MCP servers and a simulated provider |
 
 The pipeline service migrates `data/u1-pipeline-jobs.json` to `data/u1-pipeline-jobs.sqlite3` once, preserving the original. Invalid JSON stops migration so it can be repaired. On startup, unfinished actions become failed. Completed stages and pending reviews survive. While the service is stopped, back up the database together with any WAL files. The service logs stage durations in `data/pipeline.log` with three rotated backups.
@@ -180,6 +182,8 @@ Each PartCrafter part stays whole. When a part holds a mirrored pair, such as bo
 The draft opens in an exploded view colored by part group (core, head, arms, legs, wings and tail, hardware, extras). Use the **Explode** slider to pull parts apart or put them back together. Revise the draft with the row controls or with written guidance, then build one object or all of them. Files go to `outputs/<project>/joints/`.
 
 The **Joint catalog** shows 26 joint types with an illustration of each. Pick one to add it to an object or preview a 3D sample. The generated joints are prototypes, so print a fit coupon before a full figure. The catalog lives in `joint_catalog.py` and the geometry in `joint_build.py` and `joint_assembly.py`.
+
+After **Build all joints**, PyBullet poses each seam through its catalog motion and measures the remaining gap. A failed unpinned joint raises clearance or shrinks that joint, then rebuilds. The revision budget is the figure’s current part count. Pinned joints stay fixed. The build message and `fit-report.json` in the build folder record the result. Run `make test-fit` to check the fit loop without building a figure. `make setup` installs PyBullet into the CadQuery environment.
 
 To mark exact spots, choose **Pin and note** above the model viewer and click the model once per pin. For each pin pick a joint and orientation, or write them in the note, such as "ratchet joint facing east". A pin with only a note, such as "thicken this edge", becomes an edit request. **Apply pins** saves them all in one pass and sends any plain notes to the CAD agent together. The arrow on each pin shows its heading. A solid ring points toward you and a dashed ring points away. Pins join the articulation draft and are included when you build.
 

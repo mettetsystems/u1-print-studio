@@ -25,6 +25,10 @@ if [[ ! -f "$YAML" ]]; then
   echo "Run make install first." >&2
   exit 1
 fi
+if ! grep -q 'name: orca' "$YAML"; then
+  echo "Snapmaker Orca is required. Run make setup-orca and make install." >&2
+  exit 1
+fi
 
 # Developer mode: Qwen2.5-7B via model_boot.py, 512 px Flux drafts, 3 images,
 # 8192 llama context unless the caller already exported those variables.

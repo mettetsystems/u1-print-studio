@@ -14,7 +14,7 @@
 .DEFAULT_GOAL := help
 export U1_PORT ?= 47831
 export ORCA_BIN
-.PHONY: help setup run setup-gpu run-gpu setup-image setup-text setup-python setup-partcrafter setup-vllm image pipeline gpu-coord test test-ui test-cad test-gpu test-mcp test-pipeline register-cad register-gpu register-freecad register-blender register-orca mcp-list install discover pod pod-dev pod-build pod-stop test-pod pod-save
+.PHONY: help setup run setup-gpu run-gpu setup-image setup-text setup-python setup-partcrafter setup-vllm setup-orca image pipeline gpu-coord test test-ui test-cad test-gpu test-mcp test-pipeline register-cad register-gpu register-freecad register-blender register-orca mcp-list install discover pod pod-dev pod-build pod-stop test-pod pod-save
 
 # Print targets whose recipe comments use the two-hash help marker.
 help: ## List project commands
@@ -101,7 +101,7 @@ test-ui: ## Test viewer and parts planner
 
 # CadQuery unit tests plus cad_tools.py --test (STEP round trips).
 test-cad: ## Test CPU studio, geometry and STEP exports
-	.cad/bin/python -m unittest test_local test_joints
+	.cad/bin/python -m unittest test_local test_joints test_fit
 	.cad/bin/python cad_tools.py --test
 
 # GPU environment smoke test. pipeline.py --test exports STL without inference.
@@ -139,9 +139,14 @@ register-orca: ## Register Orca MCP with ORCA_BIN=/absolute/path/to/orca-slicer-
 mcp-list: ## List configured Codex MCP servers
 	codex mcp list
 
+# Official Snapmaker Orca AppImage, extracted under vendor/orca. Required
+# before make install, make pod-build and make pod.
+setup-orca: ## Install the verified Snapmaker Orca AppImage for the studio and pod
+	bash setup-orca.sh
+
 # Interactive (or U1_INSTALL_YES=1) wizard: pod image, endpoint discovery,
-# optional GPU installs, and pod/pod.generated.yaml.
-install: ## Run the install wizard for the skill image, local models and GPU components
+# optional GPU installs, and pod/pod.generated.yaml. Requires Snapmaker Orca.
+install: setup-orca ## Run the install wizard for the skill image, local models and GPU components
 	bash pod/install.sh
 
 # Probes local OpenAI-compatible servers and writes pod/runtime.json.
@@ -160,7 +165,7 @@ pod-dev: ## Start the pod with smaller developer models that fit beside a rebuil
 
 # Stops the pod and host studio services before rebuilding the image so the
 # build does not compete with those processes for memory.
-pod-build: check-pod-assets ## Rebuild the pod image after stopping the pod and local studio services
+pod-build: setup-orca check-pod-assets ## Rebuild the pod image after stopping the pod and local studio services
 	bash pod/stop.sh
 	podman build -t localhost/u1-design-local:offline -f pod/Containerfile .
 
@@ -212,6 +217,10 @@ test-recovery: ## Test job recovery, cancellation and GPU handoffs without infer
 
 test-stress: ## Exercise concurrent submissions and dashboard refreshes without inference
 	.cad/bin/python -m unittest test_runtime.Stress
+
+.PHONY: test-fit
+test-fit: ## Test PyBullet joint fit checks without building a figure
+	.cad/bin/python -m unittest test_fit
 
 .PHONY: test-orca
 test-orca: ## Test bundled Orca MCP on a temporary spacer using the installed slicer

@@ -48,6 +48,7 @@ The model viewer lets the user select a part or region, tag it, preview a manual
 - PartCrafter supplies plain parts. The first joint draft is fitted to them automatically. Each part stays whole, and a mirrored pair shares one joint entry for both sides. Split a part only when the user asks, with `joint_draft` guide text "split <part>".
 - The user can drop several pins on a model and apply them in one pass. Pinned joints are exact locations. Keep them. Carry out every pinned note in the same turn, working on the named part file at the given coordinates.
 - Use `add_joint` to attach one catalog joint to an end of an existing STL. Catalog joints are prototypes, so recommend a fit coupon.
+- After a joint build, read the PyBullet fit report. The studio revises failed unpinned joints and rebuilds, up to one revision per current part. Do not override a measured bind with a guessed clearance.
 
 ## Job graph
 

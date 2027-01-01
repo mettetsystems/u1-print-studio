@@ -17,7 +17,7 @@ class VendorChecks(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.enterContext(patch.dict(os.environ, ORCA_BIN="", U1_MODEL_GGUF=""))
-        self.enterContext(patch("pod.orca_runtime.orca_bin", return_value=None))
+        self.enterContext(patch("pod.orca_runtime.orca_bin", side_effect=lambda root: str(root / "vendor/orca/AppRun") if (root / "vendor/orca/AppRun").is_file() else None))
         self.enterContext(patch("pod.model_boot.find_qwen_gguf", return_value=None))
         self.enterContext(patch("pod.model_boot.find_dev_gguf", return_value=None))
         self.enterContext(patch("vendor_assets.shutil.which", return_value=None))
@@ -58,10 +58,10 @@ class VendorChecks(unittest.TestCase):
             self.assertTrue(vendor_assets.image_profiles.installed("test/model"))
 
     def test_preflight(self):
-        self.assertTrue(vendor_assets.check("build", self.root))
-        self.file("pod/pod.generated.yaml", "spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: " + str(self.root / "orca") + "\n")
         self.assertFalse(vendor_assets.check("build", self.root))
-        self.file("orca")
+        self.file("vendor/orca/AppRun")
+        self.assertFalse(vendor_assets.check("build", self.root))
+        self.file("pod/pod.generated.yaml", "spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: " + str(self.root / "vendor/orca") + "\n")
         self.assertTrue(vendor_assets.check("build", self.root))
         self.file("pod/mcp_freecad.py", "")
         self.assertFalse(vendor_assets.check("build", self.root))
@@ -73,6 +73,8 @@ class VendorChecks(unittest.TestCase):
         self.assertFalse(vendor_assets.check("host", self.root, ["misspelled"]))
 
     def test_required_gpu_tree_needs_weights(self):
+        self.file("vendor/orca/AppRun")
+        self.file("pod/pod.generated.yaml", "spec:\n  volumes:\n    - name: orca\n      hostPath:\n        path: " + str(self.root / "vendor/orca") + "\n")
         for path in (".venv/bin/python", "vendor/TripoSR/run.py", "vendor/TripoSR/tsr/system.py", "models/TripoSR/config.yaml"):
             self.file(path)
         self.assertFalse(vendor_assets.check("build", self.root, ["triposr"]))

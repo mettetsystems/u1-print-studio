@@ -122,18 +122,51 @@ else
   echo "Local VRAM is not sufficient for the GPU pipeline. The skill will use code-to-3D."
 fi
 
-# Prefer ORCA_BIN. Otherwise search common user and system locations for an
-# Orca or Snapmaker Orca binary or AppImage. Empty means files-only slicing.
+# Prefer ORCA_BIN, then vendor/orca from make setup-orca, then a host search.
+# The pod requires a native slicer. A missing binary stops the wizard.
 ORCA_HOST=""
 # An executable ORCA_BIN wins over the filesystem search so a known binary
 # can be staged without depending on find order.
 if [[ -n "${ORCA_BIN:-}" && -x "${ORCA_BIN}" ]]; then
   ORCA_HOST="$ORCA_BIN"
+elif ORCA_HOST="$(python3 - <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, "pod")
+from orca_runtime import orca_bin
+print(orca_bin(Path.cwd()) or "")
+PY
+)" && [[ -n "$ORCA_HOST" && "$ORCA_HOST" != com.orcaslicer.OrcaSlicer ]]; then
+  :
 else
+  ORCA_HOST=""
   # Search user and system prefixes for Orca or Snapmaker Orca names and AppImages.
   # head -n 1 keeps the first match. find errors are discarded; || true keeps set -e
   # from aborting when find itself returns non-zero.
   ORCA_HOST="$(find "$HOME/.local" "$HOME/Applications" /opt /usr/local -type f ! -path '*/flatpak/*' \( -iname 'orca-slicer' -o -iname 'Snapmaker_Orca*' -o -iname '*OrcaSlicer*.AppImage' \) 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$ORCA_HOST" ]]; then
+  echo "Snapmaker Orca is required for the pod."
+  echo "Source: official Snapmaker Orca Linux AppImage"
+  echo "Target: $ROOT/vendor/orca"
+  if yesno "Install Snapmaker Orca into vendor/orca now?" "Y"; then
+    bash setup-orca.sh
+    ORCA_HOST="$(python3 - <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, "pod")
+from orca_runtime import orca_bin
+print(orca_bin(Path.cwd()) or "")
+PY
+)"
+  fi
+fi
+if [[ -z "$ORCA_HOST" || "$ORCA_HOST" == com.orcaslicer.OrcaSlicer ]]; then
+  echo "Install Snapmaker Orca with make setup-orca, or set ORCA_BIN to a native slicer." >&2
+  exit 1
+fi
+if [[ -d "$ROOT/vendor/orca" && "$ORCA_HOST" == "$ROOT/vendor/orca/"* ]]; then
+  ORCA_HOST="$ROOT/vendor/orca"
 fi
 
 # Sidecar GGUF: use U1_MODEL_GGUF if set. Otherwise, if discover.py did not
@@ -215,10 +248,17 @@ if gguf:
     )
     mounts.append("        - name: gguf\n          mountPath: /models/model.gguf")
 if orca:
-    volumes.append(
-        f"        - name: orca\n          hostPath:\n            path: {orca}\n            type: File"
-    )
-    mounts.append("        - name: orca\n          mountPath: /opt/orca/orca-slicer")
+    orca_path = Path(orca)
+    if orca_path.is_dir():
+        volumes.append(
+            f"        - name: orca\n          hostPath:\n            path: {orca}\n            type: Directory"
+        )
+        mounts.append("        - name: orca\n          mountPath: /opt/orca")
+    else:
+        volumes.append(
+            f"        - name: orca\n          hostPath:\n            path: {orca}\n            type: File"
+        )
+        mounts.append("        - name: orca\n          mountPath: /opt/orca/orca-slicer")
 
 model = ""
 if gguf and not report.get("selected"):
@@ -237,9 +277,10 @@ if gguf and not report.get("selected"):
 
 orca_env = ""
 if orca:
-    orca_env = """
+    orca_bin_value = "/opt/orca/AppRun" if Path(orca).is_dir() else "/opt/orca/orca-slicer"
+    orca_env = f"""
     - name: ORCA_BIN
-      value: /opt/orca/orca-slicer
+      value: {orca_bin_value}
 """
 
 pod = f"""apiVersion: v1
@@ -291,6 +332,6 @@ else:
 if report.get("orca_host"):
     print(f"Orca binary: {report['orca_host']}")
 else:
-    print("No local Orca binary found. The pod stays files-only for slicing.")
+    raise SystemExit("No local Orca binary found. Run make setup-orca.")
 print("Start the disconnected pod with: make pod")
 PY

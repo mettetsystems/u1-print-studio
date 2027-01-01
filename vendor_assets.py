@@ -82,18 +82,18 @@ def check(mode, root=ROOT, require=()):
                for name in ("freecadcmd", "FreeCADCmd", "freecad", "FreeCAD")), "make setup-freecad")
         from pod.orca_runtime import orca_bin
         orca = orca_bin(root)
-        report("orca", bool(orca), "set ORCA_BIN to a native slicer", detail=orca or "")
+        report("orca", bool(orca) and orca != "com.orcaslicer.OrcaSlicer", "make setup-orca", mode == "build", orca or "")
         if mode == "build":
             report("container", present(root / "pod/Containerfile"), "restore pod/Containerfile", True)
             mounts = configured_mounts(root)
             for key, env in (("orca", "ORCA_BIN"), ("gguf", "U1_MODEL_GGUF")):
-                paths = {p for p in (mounts.get(key), os.getenv(env)) if p}
+                paths = {p for p in (mounts.get(key), os.getenv(env) if key == "gguf" else None) if p}
                 for raw in paths:
                     path = Path(raw.strip().strip('"'))
-                    valid = executable(path) if key == "orca" else present(path)
+                    valid = (path.is_dir() or executable(path)) if key == "orca" else present(path)
                     report("mount-" + key, valid, f"missing {path}, update configuration or run make install", True, str(path))
-            if orca and not mounts.get("orca"):
-                print("  host only Orca is not mounted in pod/pod.generated.yaml")
+            if not mounts.get("orca"):
+                report("mount-orca", False, "run make setup-orca and make install", True)
         print("Host GPU components (never copied into the image)")
         report("triposr", all(present(root / f) for f in ("vendor/TripoSR/run.py", "vendor/TripoSR/tsr/system.py",
                "models/TripoSR/model.ckpt", "models/TripoSR/config.yaml")) and executable(root / ".venv/bin/python"),

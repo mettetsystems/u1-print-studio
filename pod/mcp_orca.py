@@ -15,7 +15,7 @@ import sys
 
 from mcp.server.fastmcp import FastMCP
 
-from orca_runtime import FLATPAK_ID, orca_bin
+from orca_runtime import FLATPAK_ID, orca_bin, orca_command
 from mcp_runtime import ROOT, outputs, rel, safe_path
 
 server = FastMCP("orca")
@@ -61,14 +61,14 @@ def slice_model(model_path: str, output_dir: str = "outputs/orca", settings: lis
                 raise ValueError("Profile names cannot contain semicolons")
             profile_dirs.update(path.parent for path in paths)
             flags.extend([flag, ";".join(map(str, paths))])
-    command = [binary]
+    command, env = orca_command(binary)
     if binary == FLATPAK_ID:
         command = ["flatpak", "run", "--unshare=network", "--nofilesystem=host", "--nofilesystem=home",
                    *(f"--filesystem={folder}:ro" for folder in sorted(profile_dirs | {source.parent})),
                    f"--filesystem={dest}", FLATPAK_ID]
     result = subprocess.run(
         [*command, "--slice", "0", *flags, "--outputdir", str(dest), str(source)], cwd=dest,
-        timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True,
+        timeout=int(os.getenv("U1_CAD_TIMEOUT", "300")), capture_output=True, text=True, env=env,
     )
     log = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     (outputs() / "orca-slice.log").write_text(log, encoding="utf-8")

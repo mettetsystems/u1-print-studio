@@ -297,7 +297,8 @@ def joint_draft(action: str = "show", text: str = "", family: str = "auto") -> d
         return {"changes": changes, "not_understood": unparsed, "path": plan.get("preview", "")}
     if action == "build":
         result = jp.build(job, text)
-        return {"files": result["files"], "notes": result["notes"]}
+        return {"files": result["files"], "notes": result["notes"], "fit": result.get("fit"),
+                "revisions": result.get("revisions"), "budget": result.get("budget")}
     plan = jp.load_plan(job)
     return {"plan": plan_summary(plan) if plan else "No joint draft yet. Use action create."}
 

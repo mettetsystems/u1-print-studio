@@ -1,13 +1,15 @@
 # Image definition for the disconnected skill pod.
 # Role: bake Python 3.11, Blender, FreeCAD, llama-server, CadQuery, LangGraph,
-# the repo tree, and the in-pod MCP servers into localhost/u1-design-local:offline.
+# the repo tree, Orca runtime libraries, and the in-pod MCP servers into
+# localhost/u1-design-local:offline. Snapmaker Orca itself stays on the host
+# under vendor/orca and is mounted at runtime.
 # Built by `make pod-build` (podman) and by pod/install.sh (`make install`) with
 # Podman or Docker. Runtime command is pod/entrypoint.sh. Host launch is
 # pod/run.sh. GPU weights and the host GPU environments stay outside this image.
 # U1_OFFLINE, HF_HUB_OFFLINE, and TRANSFORMERS_OFFLINE keep runtime fetches off.
 # U1_POD_HOST/U1_POD_PORT are the studio bind address inside the container.
 
-FROM docker.io/library/python:3.11-bookworm
+FROM docker.io/library/python:3.11-trixie
 
 # noninteractive apt, project root /app, loopback studio on 47832, unbuffered logs.
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -22,8 +24,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # blender and freecad are the headless binaries used by pod/mcp_blender.py and
 # pod/mcp_freecad.py. cmake/g++/git build llama-server. libgl/xrender/xi/xkb
-# satisfy Blender and FreeCAD even without a display. nodejs is available for
-# any JS helpers copied with the repo. apt lists are removed to shrink the image.
+# satisfy Blender and FreeCAD even without a display. GTK and WebKit are the
+# Snapmaker Orca CLI runtime; the extracted AppImage is mounted at /opt/orca.
+# Trixie supplies GLIBC 2.38+ required by that official Linux build. nodejs is
+# available for any JS helpers copied with the repo. apt lists are removed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         blender \
         freecad \
@@ -32,6 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         ca-certificates \
         libgl1 \
+        libgtk-3-0t64 \
+        libwebkit2gtk-4.1-0 \
         libxrender1 \
         libxi6 \
         libxkbcommon0 \
@@ -72,6 +78,7 @@ RUN python -m pip install --upgrade pip \
         python-multipart \
         'langgraph>=0.2' \
         langgraph-checkpoint-sqlite \
+        'pybullet>=3.2,<4' \
     && python -m pip check
 
 # Keep large, stable dependency layers cached when studio sources change.
