@@ -835,6 +835,9 @@ def render_draft(plan, root, out):
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     trimesh.util.concatenate(meshes).export(str(out))
+    if plan.get("profile") and plan.get("mode")=="parts":
+        from figure100 import explode_chart
+        explode_chart(scene,plan)
     return {"path": str(out), "scene": scene, "notes": notes, "joints": plan["joints"]}
 
 
@@ -982,7 +985,10 @@ if __name__ == "__main__":
     try:
         op = job["op"]
         TUNING.update(job.get("tuning") or {})
-        if op == "character":
+        if op == "detail_draft":
+            import detail_draft
+            res = detail_draft.prepare(job)
+        elif op == "character":
             import character_native
             res = character_native.run(job)
         elif op == "editor":

@@ -311,6 +311,32 @@ class Tests(unittest.TestCase):
             self.assertIsNone(restarted.write(job_a, "note", "token", "api_key=abcd"))
             self.assertIsNone(restarted.write(job_a, "file", "secret", "/etc/passwd"))
 
+    def test_humanoid_detail_default_and_subframe(self):
+        import app
+        from starlette.testclient import TestClient
+        from memory import MemoryStore
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,U1_ROOT=tmp,
+                U1_MEMORY_DB=tmp+"/memory.sqlite",U1_ARTIFACT_DIR=tmp+"/artifacts"):
+            job=MemoryStore().create_job("figure")
+            client=TestClient(app.app)
+            url=f"/api/projects/{job}/joints/"
+            response=client.post(url+"draft",json=dict(description="5 mm pin on a 100 mm humanoid",source="template"))
+            self.assertEqual(response.status_code,200,response.text[:200])
+            initial=response.json()["plan"]
+            self.assertEqual(len(initial["joints"]),23)
+            self.assertFalse(initial["subframe"])
+            self.assertFalse(initial["notes"])
+            response=client.post(url+"detail",json=dict(preset="Women / Pear",armored=True))
+            self.assertEqual(response.status_code,200,response.text[:200])
+            frame=response.json()["plan"]
+            self.assertTrue(frame["armored"] and frame["subframe"])
+            self.assertEqual(len(frame["objects"]),24)
+            self.assertEqual(len({p["joint_id"] for p in frame["scene"] if "joint_id" in p}),23)
+            self.assertFalse(frame["notes"])
+            self.assertNotEqual(initial["preview"],frame["preview"])
+            self.assertTrue((Path(tmp)/initial["preview"]).is_file())
+            self.assertEqual(client.post(url+"detail",json={"height":90}).status_code,422)
+
     def test_character_handoff_before_partcrafter(self):
         import app
         from starlette.testclient import TestClient

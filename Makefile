@@ -288,3 +288,7 @@ frames: ## Build eight 177.8 mm torso kits and their armored variants
 slice-frames: ## Slice a generated torso library adaptively with staged U1 Orca (KITS=folder)
 	@test -f "$(KITS)/kits.json" || { echo 'Supply KITS=folder from make frames'; exit 1; }
 	.cad/bin/python slice_frames.py "$(KITS)"
+
+.PHONY: subframes
+subframes: ## Export 100 mm detailed joint drafts and exploded views for all 16 subframes
+	.cad/bin/python subframe_library.py

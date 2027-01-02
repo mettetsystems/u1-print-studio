@@ -673,11 +673,15 @@ def draft_plan(text="", family="", size_mm=None, extents=None):
     if family == "mechanical" and "armored" not in traits:
         traits.append("armored")
     plan = body_plan(family, text)
-    segs, links = template(plan, traits)
+    import figure100
+    if not size_mm and family == "humanoid" and re.search(r"(?<![.\d])(?:100(?:\.0+)?\s*-?\s*mm|10(?:\.0+)?\s*-?\s*cm)\b",text or "",re.I):
+        size_mm = 100
+    target = float(size_mm or (177.8 if family == "humanoid" else 160.0))
+    detailed = family == "humanoid" and plan == "biped" and abs(target-100) < .05
+    segs, links = figure100.chart(_seg, _link, _mirror) if detailed else template(plan, traits)
     xs = [s["center"][0] + k * s["size"][0] / 2 for s in segs for k in (-1, 1)]
     ys = [s["center"][1] + k * s["size"][1] / 2 for s in segs for k in (-1, 1)]
     span = max(max(xs) - min(xs), max(ys) - min(ys))
-    target = float(size_mm or (177.8 if family == "humanoid" else 160.0))
     target = max(40.0, min(target, 240.0))
     k = target / span
     cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
@@ -694,7 +698,14 @@ def draft_plan(text="", family="", size_mm=None, extents=None):
         entries.append(make_entry(i, link["name"], a["name"], link["joint"], cardinal, vertical, b["name"]))
     reason = ("Detected from: " + ", ".join(guess["evidence"])) if guess["evidence"] and family == guess["family"] else \
         ("Chosen by you" if family != guess["family"] else "Best guess from the available shape and description")
-    return {"family": family, "body_plan": plan, "traits": traits, "reason": reason, "size_mm": round(target, 1),
+    if detailed:
+        for obj in objects:
+            obj["group"] = figure100.group(obj["name"])
+        for e in entries:
+            e["auto_mm"] = figure100.SIZES[e["name"].split()[-1]]
+        reason = "100 mm articulation · 24 body sections · check small pins and wall thickness"
+    return {**({"profile": figure100.PROFILE} if detailed else {}),
+            "family": family, "body_plan": plan, "traits": traits, "reason": reason, "size_mm": round(target, 1),
             "description": " ".join(str(text or "").split())[:600], "objects": objects, "joints": entries,
             "revision": 1, "guidance": [], "mode": "template"}
 
@@ -1560,4 +1571,4 @@ def catalog_summary():
     return "; ".join(f"{j['id']} ({j['uses']})" for j in JOINTS)
 
 
-ARTICULATION_RE = re.compile(r"\b(articulat\w*|joints?|jointed|posable|poseable|action figure|humanoid|animorphic)\b", re.I)
+ARTICULATION_RE = re.compile(r"\b(articulat\w*|joints?|jointed|posable|poseable|action figure|humanoid|animorphic|sub[ -]?frames?)\b", re.I)

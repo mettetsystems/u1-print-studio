@@ -562,7 +562,18 @@
     host = h
     // Catalog fetch happens once. Failure rejects init; the studio does not catch it here.
     catalog = await (await fetch('/api/joints')).json()
-    for (const name of Object.keys(catalog.frame_profiles || {})) $('fitShape').add(new Option(name,name))
+    for (const name of Object.keys(catalog.frame_profiles || {})) {
+      for (const key of ['fitShape','detailShape']) $(key).add(new Option(name,name))
+    }
+    $('jointLayout').addEventListener('change', () => {
+      const detailed = $('jointLayout').value !== 'auto'
+      $('jointDetailSetup').hidden = !detailed
+      $('jointFrameSetup').hidden = $('jointLayout').value !== 'subframe'
+      $('jointFamily').disabled = detailed
+      const source = $('jointSource')
+      for (const option of source.options) option.disabled = detailed && !['template','model'].includes(option.value)
+      if (source.selectedOptions[0]?.disabled) source.value = host.model() ? 'model' : 'template'
+    })
     byId = Object.fromEntries(catalog.joints.map(j => [j.id, j]))
     $('jointAxis').innerHTML = axisOptions('north', null, 'Center')
     initPins()
@@ -586,6 +597,19 @@
     // model is the STL currently in the viewer, used when source is model.
     // Success: {plan, message}. Then open the preview and refresh projects.
     $('jointDraft').addEventListener('click', async () => {
+      if ($('jointLayout').value !== 'auto') {
+        if (!$('detailHeight').reportValidity()) return
+        const useModel = $('jointSource').value === 'model'
+        if (useModel && !host.model()) return say('Select a full-body STL in the viewer.')
+        if (queue.length || pinning) return say('Finish pinning and apply or clear queued pins first.')
+        const frame = $('jointLayout').value === 'subframe'
+        const data = await act('detail', {description: $('jointDesc').value, model:useModel ? host.model() : '',
+          subframe:frame, height:Number($('detailHeight').value), up:$('detailUp').value,
+          preset:frame ? $('detailShape').value : 'auto', armored:frame && $('detailArmor').checked},
+          'Separating body sections and seating joints…')
+        if (data) { showPreview(); host.refresh() }
+        return
+      }
       const data = await act('draft', {description: $('jointDesc').value, family: $('jointFamily').value,
         source: $('jointSource').value, model: host.model()}, 'Drafting joints…')
       if (data) { showPreview(); host.refresh() }

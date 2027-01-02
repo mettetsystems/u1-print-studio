@@ -1279,6 +1279,13 @@ async def project_joints_action(request: Request):
         return JSONResponse({"error": TURN_BUSY}, 409)
     async with lock:
         try:
+            if action == "detail":
+                plan = await asyncio.to_thread(joint_plan.detailed_draft, job_id, payload.get("model",""),
+                    payload.get("height",100),payload.get("preset","auto"),payload.get("armored",False),
+                    payload.get("up","auto"),payload.get("subframe",True),payload.get("description",""))
+                message = joint_plan.draft_message(plan)
+                append_conversation(job_id,"agent",message,channel="cad")
+                return JSONResponse({"plan":plan,"message":message})
             if action == "character":
                 result = await asyncio.to_thread(joint_plan.fit_character, job_id, payload.get("model"),
                     payload.get("preset","auto"),payload.get("armored",False),

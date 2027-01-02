@@ -600,6 +600,7 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
         else:
             solids[n] = solid
     original = solids.copy()
+    butterfly_relief = []
     for e in plan["joints"]:
         a, b = e["object"], e.get("child")
         if a not in solids or e["kind"] == "note":
@@ -643,6 +644,14 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
                     if pa.is_empty() or pb.is_empty():
                         raise ValueError("empty result")
                     solids[a], solids[b] = pa, pb
+                    if plan.get("profile") == "humanoid-100" and e["joint"] == "butterfly":
+                        # A neighbouring shoulder-disc boss can refill the yoke socket.
+                        # Reserve the ball and neck after both operations, in world space.
+                        gap = max(clearance,e.get("fit_clearance",clearance))
+                        origin,direction,_ = joint_origin("butterfly",at,heading,size,gap)
+                        s = size/10
+                        seat = jb.ball(3*s+gap,z=7.5*s)+jb.cyl(1.6*s+gap,2.5*s,7.5*s)
+                        butterfly_relief.append((b,place(seat,origin,direction,site.get("x_axis"))))
                     hardware[a] += [to_mesh(m) for m in loose]
                 except Exception as exc:
                     record.setdefault("issues", []).append("build_failed")
@@ -663,6 +672,8 @@ def assemble(plan, root, clearance=0.25, target=60000, placements=None):
         if j["male"] is not None:
             solids[a] = solids[a] + place(j["male"], at, d, e.get("x_axis"))
         hardware[a] += [to_mesh(place(m, at, d, e.get("x_axis"))) for m in j["mates"]]
+    for name, relief in butterfly_relief:
+        solids[name] = solids[name]-relief
     bodies = {n: to_mesh(s) for n, s in solids.items()}
     bodies.update(open_meshes)
     return bodies, hardware, notes

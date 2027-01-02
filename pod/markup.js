@@ -433,7 +433,10 @@ function explode(mesh, amount) {
     p.axis = axis
     // Unpaired: both sides slots hold the same push from the part center.
     p.cut = axis < 0 ? 0 : p.mid[axis]
-    if (axis < 0) p.sides = [push(p.center), push(p.center)]
+    if (axis < 0 && p.explode_mm) {
+      const offset = p.explode_mm.map(v => v * amount)
+      p.sides = [offset, offset.slice()]
+    } else if (axis < 0) p.sides = [push(p.center), push(p.center)]
       // Sample each half 35% of the part size out from the cut, then push that sample.
     else {
       // Each half of a mirrored pair moves outward on its own side.

@@ -286,6 +286,17 @@ def fit_character(stl_path: str, preset: str = "auto", armored: bool = False,
     return _joints().fit_character(_job(),stl_path,preset,armored,height,up)
 
 
+@server.tool()
+def detailed_draft(stl_path: str = "", height: float = 100, preset: str = "auto",
+                   armored: bool = False, up: str = "auto", subframe: bool = True) -> dict:
+    """Start a new editable 23-site humanoid joint draft. Use a full A/T pose STL or
+    leave empty for neutral stock. Height 100–240 mm. Set subframe false for the sculpt.
+    Standard and armored carriers use the same pivots. This replaces the active draft."""
+    jp = _joints()
+    plan = jp.detailed_draft(_job(),stl_path,height,preset,armored,up,subframe)
+    return {"summary":jp.draft_message(plan),"path":plan["preview"],"notes":plan["notes"]}
+
+
 # Project joint draft: create, guide, build, or show. Requires _job().
 # Unknown action falls through to show.
 @server.tool()

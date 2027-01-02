@@ -95,3 +95,9 @@ const picked = hitTest(pair, TOP_VIEW.yaw, TOP_VIEW.pitch, 1, 400, 400, spot[0],
 assert.equal(pair.hitPart.name, 'b')
 assert.ok(Math.abs(picked[0] - 30) < 1e-3, 'picks map back to assembled coordinates')
 console.log('markup viewer checks passed')
+
+pair.parts[1].explode_mm = [10,0,22]
+explode(pair,0.6)
+assert.deepEqual(pair.parts[1].sides[0],[6,0,13.2])
+explode(pair,0)
+assert.deepEqual(Array.from(pair.shown),Array.from(pair.xyz))

@@ -303,10 +303,28 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
       </details>
       <!-- New draft group: description, family, source. Create joint draft posts POST .../joints/draft. -->
       <details id="jointSetup" open><summary>New draft</summary>
-      <input id="jointDesc" aria-label="Figure description" placeholder="Describe the figure (optional), e.g. 7 inch armored knight">
+      <input id="jointDesc" aria-label="Figure description" placeholder="Describe the figure (optional), e.g. 100 mm humanoid">
       <div class="pair">
         <label>Figure type<select id="jointFamily"><option value="auto">Auto-detect</option><option value="humanoid">Humanoid</option><option value="mechanical">Mechanical</option><option value="animorphic">Animorphic</option></select></label>
         <label>Build from<select id="jointSource"><option value="auto">Automatic</option><option value="template">Body template</option><option value="parts">Project parts</option><option value="model">Object in viewer</option></select></label>
+      </div>
+      <label>Articulation
+        <select id="jointLayout">
+          <option value="auto">Automatic · detailed at 100 mm</option>
+          <option value="figure">Detailed figure · 23 joints</option>
+          <option value="subframe">Detailed subframe · 23 joints</option>
+        </select>
+      </label>
+      <div id="jointDetailSetup" hidden>
+        <div class="editRow">
+          <label>Height (mm) <input id="detailHeight" type="number" min="100" max="240" step=".1" value="100" required></label>
+          <label>Up <select id="detailUp"><option value="auto">Auto</option><option>Z</option><option>Y</option></select></label>
+        </div>
+        <div id="jointFrameSetup" hidden>
+          <label>Body profile <select id="detailShape"><option value="auto">Automatic</option></select></label>
+          <label><input id="detailArmor" type="checkbox"> Reinforced armor</label>
+        </div>
+        <p>Use a whole A- or T-pose STL or the body template. This starts a new editable draft. Check joint fit before printing.</p>
       </div>
       <button type="button" id="jointDraft">Create joint draft</button>
       </details>
@@ -500,7 +518,8 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
       <div id="viewWrap"><canvas id="modelView"></canvas></div>
       <details id="characterFit">
         <summary>Fit to subframe</summary>
-        <p>Choose a closed full-body STL above. Use a standing A or T pose with separated limbs and shoulders along X. Hands and feet stay on the lower limbs.</p>
+        <button type="button" id="detailShortcut">Draft detailed subframe · 23 joints</button>
+        <p>For a snap-on kit with 11 joints, choose a closed full-body STL above. Use a standing A or T pose with separated limbs and shoulders along X. Hands and feet stay on the lower limbs.</p>
         <div class="editRow">
           <label>Frame <select id="fitShape"><option value="auto">Automatic</option></select></label>
           <label><input type="checkbox" id="fitArmor"> Reinforced armor</label>
@@ -664,6 +683,7 @@ function showWorkspace() {
   const first = !shownWorkspace;
   shownWorkspace = pipelineChoice;
   const cad = inCad();
+  byId('detailShortcut').hidden = !cad;
   const space = byId(cad ? 'cadWorkspace' : 'imageWorkspace');
   byId('cadWorkspace').hidden = !cad;
   byId('imageWorkspace').hidden = cad;
@@ -1917,6 +1937,17 @@ u1joints.init({
   pins: list => viewer && viewer.setPins(list),
 });
 if (viewer) window.modelEditor = initModelEditor(viewer, u1joints);
+byId('detailShortcut').onclick = () => {
+  showCadTab('joints');
+  byId('jointSetup').open = true;
+  byId('jointLayout').value = 'subframe';
+  byId('jointLayout').dispatchEvent(new Event('change'));
+  byId('jointSource').value = selectedFile ? 'model' : 'template';
+  byId('detailShape').value = byId('fitShape').value;
+  byId('detailArmor').checked = byId('fitArmor').checked;
+  byId('detailUp').value = byId('fitUp').value;
+  byId('detailHeight').focus();
+};
 byId('fitRun').onclick = async () => {
   const project = jobId, model = selectedFile, status = byId('fitResult');
   if (!project || !model) {

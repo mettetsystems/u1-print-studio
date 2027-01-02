@@ -79,3 +79,56 @@ class Character(unittest.TestCase):
     def test_ambiguous_shape(self):
         with self.assertRaisesRegex(ValueError,"legs"):
             fit.align(fit.trimesh.creation.box([30,25,170]),177.8,"auto",[])
+
+    def test_detail_layout(self):
+        import joint_catalog as jc
+        plan = jc.draft_plan("100 mm armored action figure")
+        self.assertEqual(len(plan["objects"]),24)
+        self.assertEqual(len(plan["joints"]),23)
+        self.assertEqual(len({e["child"] for e in plan["joints"]}),23)
+        for name in ("west","east"):
+            chain = {e["name"].split()[-1]: e["joint"] for e in plan["joints"] if e["name"].startswith(name)}
+            self.assertEqual(chain,dict(butterfly="butterfly", shoulder="disc_hinge", bicep="swivel",
+                elbow="double_hinge", wrist="disc_hinge", hip="ball", thigh="swivel",
+                knee="double_hinge", shin="swivel", ankle="rocker"))
+        for other in (jc.draft_plan("knight"),jc.draft_plan("100 mm dragon","animorphic"),
+                      jc.draft_plan("100 mm mech","mechanical"),jc.draft_plan("human",size_mm=120)):
+            self.assertNotIn("profile",other)
+
+    def test_detail_subframes(self):
+        import detail_draft, joint_catalog as jc, joint_assembly as ja
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for t in (False,True):
+                path=root/"body.stl"
+                figure(t).export(path)
+                original=path.read_bytes()
+                reference=None
+                for frame,armor in ((False,False),(True,False),(True,True)):
+                    plan=detail_draft.prepare(dict(root=root,out=root,height=100,source=path,
+                        plan=jc.draft_plan("humanoid",size_mm=100),subframe=frame,armored=armor))
+                    result=jb.render_draft(plan,root,root/"preview.stl")
+                    self.assertFalse(result["notes"])
+                    self.assertEqual(len({p["joint_id"] for p in result["scene"] if "joint_id" in p}),23)
+                    self.assertTrue(all("explode_mm" in p for p in result["scene"]))
+                    sites=[(e["axis"],e["contact_mm"]) for e in plan["joints"]]
+                    if reference is None:
+                        reference=sites
+                    else:
+                        np.testing.assert_allclose(sites,reference,atol=.01)
+                    wrists=[e["x_axis"] for e in plan["joints"] if "wrist" in e["name"]]
+                    self.assertEqual(np.dot(*wrists),0)
+                self.assertEqual(path.read_bytes(),original)
+
+    def test_detail_shoulder_socket(self):
+        import detail_draft, joint_catalog as jc, joint_assembly as ja
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            plan=detail_draft.prepare(dict(root=root,out=root,height=100,subframe=True,
+                plan=jc.draft_plan("humanoid",size_mm=100)))
+            bodies,loose,notes=ja.assemble(plan,root)
+            self.assertEqual(notes,[])
+            for side in ("west","east"):
+                yoke=jb.to_solid(bodies[side+" shoulder yoke"])
+                for piece in loose["chest"]:
+                    self.assertLess((yoke ^ jb.to_solid(piece)).volume(),.0001)

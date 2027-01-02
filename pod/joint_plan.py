@@ -105,8 +105,8 @@ def _identify(plan):
             if e.get("source") != "draft" or not e.get("child"):
                 continue
             role = e["name"].rsplit(" ", 1)[-1]
-            parents = {"waist": ("torso", "chest", "abdomen"), "torso": ("abdomen", "torso"),
-                       "neck": ("chest", "torso"), "shoulder": ("chest", "torso"),
+            parents = {"waist": ("torso", "chest", "abdomen", "pelvis"), "torso": ("abdomen", "torso"),
+                       "neck": ("chest", "torso"), "shoulder": ("chest", "torso", "shoulder yoke"),
                        "hip": ("pelvis", "torso"), "knee": ("thigh", "thighs"),
                        "elbow": ("upper arm", "upper arms")}
             if role in parents and not e["object"].endswith(parents[role]):
@@ -198,11 +198,11 @@ def _size_from(text):
     Smaller numbers are ignored so a 10 mm joint size in a note is not taken
     as the figure height. Inches convert at 25.4 mm.
     """
-    m = re.search(r"(\d+(?:\.\d+)?)\s*[- ]?(mm|cm|inch(?:es)?|in)\b", text or "", re.I)
-    if not m:
-        return None
-    value = float(m.group(1)) * {"mm": 1, "cm": 10}.get(m.group(2).lower(), 25.4)
-    return value if value >= 40 else None
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*[- ]?(mm|cm|inch(?:es)?|in)\b", text or "", re.I):
+        value = float(m.group(1)) * {"mm": 1, "cm": 10}.get(m.group(2).lower(), 25.4)
+        if value >= 40:
+            return value
+    return None
 
 
 # ---------------------------------------------------------------- PartCrafter parts
@@ -309,6 +309,30 @@ def _fit(job_id, plan, parts, key, turn=False, split=""):
 
 # ---------------------------------------------------------------- creating a draft
 
+def detailed_draft(job_id, model="", height=100, preset="auto", armored=False, up="auto",
+                   subframe=True, description="", source_key=""):
+    """Use identical landmarks for a sculpt and its reinforced or standard frame."""
+    from frame_profiles import SHAPES
+    if (preset != "auto" and preset not in SHAPES) or type(armored) is not bool or type(subframe) is not bool:
+        raise ValueError("Invalid subframe selection")
+    if up not in ("auto","Z","Y") or not 100 <= float(height) <= 240:
+        raise ValueError("Choose 100–240 mm and Auto, Y or Z up")
+    plan = jc.draft_plan(safe_text(description,600), "humanoid", 100)
+    previous = load_plan(job_id)
+    if previous:
+        plan["revision"] = previous["revision"]+1
+    if source_key:
+        plan["source"] = source_key
+    source = _check_stl(model) if model else ""
+    plan["sculpt_file"] = source
+    folder,_ = _folder(job_id)
+    dest = Path(tempfile.mkdtemp(prefix="subframe-" if subframe else "figure-",dir=folder))
+    result = _geometry(dict(op="detail_draft", plan=plan, out=str(dest), height=float(height),
+                            source=str(project_root()/source) if source else "", preset=preset,
+                            armored=armored, up=up, subframe=subframe))
+    return save_plan(job_id, result, strict=True)
+
+
 def create_draft(job_id, description="", family="auto", source="auto", model=""):
     """Create the initial best-effort articulation draft."""
     # source model: one uploaded STL. source parts/auto: PartCrafter parts
@@ -342,7 +366,22 @@ def create_draft(job_id, description="", family="auto", source="auto", model="")
     # _hits against WORDS: if the user typed a family word, ignore stale
     # brief/feedback that might describe a different subject.
     basis = description if description and any(jc._hits(w, description.lower()) for w in jc.WORDS.values()) else text
-    plan = jc.draft_plan(basis, family, _size_from(description) or _size_from(text), extents)
+    requested = _size_from(description) or _size_from(text)
+    if not requested and parts and abs(extents[2]-100)<.05 and extents[1]<.75*extents[2]:
+        requested = 100
+    plan = jc.draft_plan(basis, family, requested, extents)
+    frame = plan["family"] == "humanoid" and bool(re.search(r"\bsub[ -]?frame(s)?\b",description,re.I))
+    if plan.get("profile") or frame:
+        # Prefer the reviewed continuous mesh to arbitrary reconstruction seams.
+        sculpt = (parts[0]["file"] if len(parts)==1 else
+                  "" if source in ("template","parts") else load_state(job_id).get("mesh_file") or "")
+        if sculpt or not parts:
+            return detailed_draft(job_id,sculpt,height=requested or 100,description=basis,
+                                  subframe=frame,armored=frame and "armored" in plan["traits"],
+                                  source_key=parts_key(parts) if len(parts)>1 else "")
+        # A set of separate parts without its source must retain its real seams.
+        plan.pop("profile",None)
+        plan["reason"]="Fitted to existing part boundaries without a continuous sculpt"
     if len(parts) >= 2:
         _fit(job_id, plan, parts, parts_key(parts), _legacy_y_up(parts))
         plan["source"] = parts_key(parts)
@@ -405,7 +444,7 @@ def draft_for_parts(job_id):
     if not needs_parts_draft(job_id):
         return None
     save_state(job_id, drafted_parts=parts_key(source_parts(job_id)))
-    plan = create_draft(job_id, source="parts")
+    plan = create_draft(job_id, source="auto")
     append_conversation(job_id, "agent", draft_message(plan), channel="cad")
     return plan
 
@@ -817,6 +856,9 @@ def coupon(job_id, joint, size=None):
 def draft_message(plan):
     """User-facing sentence after the first draft, mentioning pairs and uneven parts."""
     count = len(plan["joints"])
+    if plan.get("profile"):
+        return (f"{plan['reason']}. {count} joint sites. Use Explode to inspect each piece "
+                "before building. Validate the small pins with coupons.")
     article = "an" if plan["family"][0] in "aeiou" else "a"
     if plan.get("source"):
         pairs = sum(1 for e in plan["joints"] if e.get("mirror"))
