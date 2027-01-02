@@ -167,7 +167,7 @@ def read_text(job_id, name):
 # ---------------------------------------------------------------------------
 # Typical state.json keys:
 #   job_id, review, pipeline_id, pipeline_choice, draft_image, draft_images,
-#   draft_chosen, brief, seed, approved, mesh_file, mesh_approved, parts,
+#   draft_chosen, reference_image, reference_name, brief, seed, approved, mesh_file, mesh_approved, parts,
 #   lora, lora_scale, lora_trigger, recon_backend, draft_count, mesh_detail,
 #   output_dir, project_slug, latest_request, latest_feedback, updated_at
 # review values used by app.py and graph.py:
@@ -369,7 +369,7 @@ def select_draft(job_id, image_path):
     """Mark which Flux image the user is working on.
 
     An empty image_path clears draft_chosen without changing draft_image.
-    A non-empty path must be one of draft_images when that list is non-empty.
+    A non-empty path must be one of the project's generated draft_images.
     Raises ValueError otherwise. Returns the updated state.
     """
     raw = str(image_path or "").strip()
@@ -378,7 +378,7 @@ def select_draft(job_id, image_path):
     rel = project_file(raw)
     state = load_state(job_id)
     images = list(state.get("draft_images") or [])
-    if not rel or (images and rel not in images):
+    if not rel or rel not in images:
         raise ValueError("Choose one of the Flux draft images")
     return save_state(job_id, draft_image=rel, draft_chosen=True)
 

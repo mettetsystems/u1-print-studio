@@ -56,6 +56,14 @@ textarea{min-height:60px;border:1px solid #ccd7d0;resize:vertical}
 button{background:#cef577;border:0;font-weight:bold;cursor:pointer;color:#173330}
 button:disabled{opacity:.5;cursor:default}
 button.quiet{background:#e8ece6}
+#referenceBox{margin:9px 0;padding:9px;border:1px dashed #a5b9ac;border-radius:9px;background:#f5f7f3}
+#referenceBox.drag{background:#e4f3c8;border-color:#457533}
+#referenceBox .hint{margin:3px 0;overflow-wrap:anywhere}
+#referenceBox button{font-size:13px}
+#referencePreview{display:flex;align-items:center;gap:9px}
+#referencePreview img{width:72px;height:72px;object-fit:contain}
+#referenceStatus:empty{display:none}
+#referenceStatus.error{color:#a52424}
 .pair{display:flex;gap:8px}.pair>*{flex:1;min-width:0}
 .tabs{display:flex;gap:4px;flex-wrap:wrap}
 .tabs button{width:auto;flex:1;margin:0;background:#e3e8e1;padding:7px 8px}
@@ -415,6 +423,19 @@ button.linkish{background:none;padding:4px 0;font-weight:600;font-size:13px;text
           <div data-stage="1">
             <h2>Describe your object</h2>
             <textarea id="pipePrompt" aria-label="Object description" placeholder="A small owl figurine with a flat base"></textarea>
+            <div id="referenceBox" role="group" aria-label="Optional reference image">
+              <input hidden id="referenceFile" type="file" accept="image/png,image/jpeg,image/webp">
+              <div id="referencePreview" hidden>
+                <img id="referenceThumb" alt="Project reference">
+                <div class="hint"><strong id="referenceName"></strong><br>Flux will use this image with your description.</div>
+              </div>
+              <div class="pair">
+                <button type="button" class="quiet" id="referencePick" disabled>Upload reference image</button>
+                <button type="button" class="quiet" id="referenceRemove" hidden>Remove</button>
+              </div>
+              <p class="hint" id="referenceHint">Optional · Drop a PNG, JPEG or WebP here · Up to 12 MiB</p>
+              <p class="hint" id="referenceStatus" role="status"></p>
+            </div>
             <label for="imageProfile">Image profile</label>
             <select id="imageProfile" disabled aria-describedby="profileHint">
               <option value="auto">Auto · Host defaults</option>
@@ -915,7 +936,12 @@ function setProject(id, title) {
     byId('plateSource').textContent = '';
   }
   if (jobId !== (id || '')) { health.clear('Project job'); health.clear('Last request'); health.clear('Image profile'); lastProgress = null; }
+  const changed = jobId !== (id || '');
   jobId = id || '';
+  if (changed) {
+    referenceStatus.textContent = '';
+    showReference({});
+  }
   if (jobId) localStorage.setItem('u1ProjectId', jobId);
   else localStorage.removeItem('u1ProjectId');
   localStorage.removeItem('u1JobId');
@@ -972,7 +998,81 @@ profilePick.onchange = async () => {
     refresh();
   }
 };
+const referenceBox = byId('referenceBox'), referenceFile = byId('referenceFile');
+const referenceStatus = byId('referenceStatus');
+let savingReference = false, referenceVersion = 0;
+function showReference(project) {
+  const path = project.reference_image, thumb = byId('referenceThumb');
+  byId('referencePreview').hidden = !path;
+  byId('referenceRemove').hidden = !path;
+  byId('referenceName').textContent = project.reference_name || '';
+  byId('referencePick').textContent = path ? 'Replace image' : 'Upload reference image';
+  if (!path) thumb.removeAttribute('src');
+  else if (thumb.getAttribute('src') !== downloadUrl(path)) thumb.src = downloadUrl(path);
+  referenceControls();
+}
+function referenceControls() {
+  const disabled = savingReference || agentBusy || !jobId;
+  byId('referencePick').disabled = disabled;
+  byId('referenceRemove').disabled = disabled;
+  for (const id of ['pipeDraft', 'simpleRedraft', 'fullRedraft']) byId(id).disabled = savingReference || agentBusy;
+  byId('referenceHint').textContent = jobId ? 'Optional · Drop a PNG, JPEG or WebP here · Up to 12 MiB and 24 MP' : 'Select a project to add a reference.';
+}
+async function changeReference(file) {
+  const project = jobId;
+  if (!project || savingReference || agentBusy) return;
+  savingReference = true;
+  referenceVersion++;
+  referenceControls();
+  referenceStatus.classList.remove('error');
+  referenceStatus.textContent = file ? 'Uploading image…' : 'Removing image…';
+  try {
+    const options = {method: file ? 'POST' : 'DELETE'};
+    if (file) {
+      if (file.size > 12 * 1024 * 1024) throw Error('Choose an image up to 12 MiB.');
+      options.body = new FormData();
+      options.body.append('file', file);
+    }
+    const response = await fetch('/api/projects/' + encodeURIComponent(project) + '/reference', options);
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || data.detail || 'Could not save reference.');
+    if (jobId === project) {
+      Object.assign(currentProject, data);
+      showReference(data);
+      referenceStatus.textContent = '';
+    }
+  } catch (error) {
+    if (jobId === project) {
+      referenceStatus.classList.add('error');
+      referenceStatus.textContent = error.message;
+    }
+  } finally {
+    savingReference = false;
+    referenceVersion++;
+    referenceControls();
+    refreshProjects();
+  }
+}
+byId('referencePick').onclick = () => referenceFile.click();
+byId('referenceRemove').onclick = () => changeReference(null);
+referenceFile.onchange = () => {
+  const file = referenceFile.files[0];
+  referenceFile.value = '';
+  if (file) changeReference(file);
+};
+referenceBox.ondragover = event => {
+  event.preventDefault();
+  if (!byId('referencePick').disabled) referenceBox.classList.add('drag');
+};
+referenceBox.ondragleave = () => referenceBox.classList.remove('drag');
+referenceBox.ondrop = event => {
+  event.preventDefault();
+  referenceBox.classList.remove('drag');
+  if (event.dataTransfer.files.length === 1) changeReference(event.dataTransfer.files[0]);
+  else referenceStatus.textContent = 'Drop one image at a time.';
+};
 async function refreshProjects() {
+  const refVersion = referenceVersion;
   const version = profileVersion;
   const data = await pollJSON('/api/projects');
   const projects = data.projects || [];
@@ -983,6 +1083,7 @@ async function refreshProjects() {
   else if (jobId && !projects.some(item => item.id === jobId)) setProject('', '');
   const current = projects.find(item => item.id === jobId);
   currentProject = current || {};
+  if (!savingReference && refVersion === referenceVersion) showReference(currentProject);
   if (!savingProfile && version === profileVersion) {
     profilePick.value = currentProject.image_profile || 'auto';
     profileHint();
@@ -1161,6 +1262,7 @@ function showProjectDrafts(project) {
     : waiting
     ? (selectedDraft
       ? 'Working on the selected image. Feedback revises that image. Click it again to clear the selection.'
+      : project.reference_image ? 'Redrafts use your reference image. Select a draft to revise it instead or approve it for 3D.'
       : 'No image selected. Simple redraft keeps Flux loaded. Full redraft wakes Qwen and revises the brief. Select an image to revise that image, then approve it for 3D.')
     : 'Flux drafts appear here for approval before 3D reconstruction. Each new generation keeps the project name and the next number.'};
   pendingMesh = project.mesh_file ? projectRel(project.mesh_file) : '';
@@ -1594,9 +1696,7 @@ function setPipelineBusy(busy) {
   agentBusy = busy;
   profileHint();
   refreshProgress();
-  document.getElementById('pipeDraft').disabled = busy;
-  document.getElementById('simpleRedraft').disabled = busy;
-  document.getElementById('fullRedraft').disabled = busy;
+  referenceControls();
   document.getElementById('approveFlux').disabled = busy || !selectedDraft;
   document.getElementById('continueParts').disabled = busy || !pendingMesh;
   document.getElementById('designSend').disabled = busy || byId('chat').hidden;
@@ -1680,7 +1780,8 @@ function showPipelineReview(data) {
 }
 // POST /api/chat on the pipeline channel, optionally with the selected draft image.
 // Used by pipeline form submit and Full redraft. POST /api/chat channel pipeline, image: selectedDraft.
-async function sendAgentTurn(prompt) {
+async function sendAgentTurn(prompt, describe = false) {
+  if (savingReference) return {error:'Wait for the reference image to finish saving.'};
   if (savingProfile) {
     pipelineOut.textContent = 'Wait for the image profile to finish saving.';
     return {error:pipelineOut.textContent};
@@ -1699,7 +1800,7 @@ async function sendAgentTurn(prompt) {
   pipelineOut.textContent = 'Working with the agent…';
   setStepStatus('working', 'Working: generating or revising the image…');
   try {
-    const data = await runRequest('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'pipeline', image: selectedDraft})});
+    const data = await runRequest('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt, job_id: jobId, channel: 'pipeline', describe, image: describe ? '' : selectedDraft})});
     if (data.job_id) setProject(data.job_id, projectPick.selectedOptions[0] ? projectPick.selectedOptions[0].textContent : data.job_id);
     reply.textContent = (data.stage ? `Stage: ${data.stage}\nRoute: ${data.route || 'unset'}\n\n` : '') + (data.reply || data.error || JSON.stringify(data, null, 2));
     showPipelineReview(data);
@@ -1721,7 +1822,7 @@ async function sendAgentTurn(prompt) {
 document.getElementById('pipeline').addEventListener('submit', async (event) => {
   event.preventDefault();
   const prompt = 'Use text-image-3d and collaborate with me on a Flux draft. ' + document.getElementById('pipePrompt').value;
-  await sendAgentTurn(prompt);
+  await sendAgentTurn(prompt, true);
 });
 // POST /api/projects/{id}/simple-redraft. Keeps Flux loaded; does not wake the chat model.
 // Simple redraft. POST .../simple-redraft body {feedback, image}. Keeps Flux loaded; Qwen stays asleep.

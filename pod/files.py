@@ -8,6 +8,7 @@ joint_plan.py also import safe_download when they need a resolved STL.
 """
 import os
 from pathlib import Path
+from uuid import uuid4
 
 # ---------------------------------------------------------------------------
 # Constants and project root
@@ -17,6 +18,7 @@ from pathlib import Path
 DOWNLOAD_ROOTS = ("outputs", "inputs")
 # Matches the 128 MiB STL cap mentioned in the studio README and app.py upload handler.
 UPLOAD_LIMIT = 128 * 1024 * 1024
+REFERENCE_LIMIT = 12 * 1024 * 1024
 
 
 def project_root():
@@ -49,6 +51,49 @@ def list_inputs():
         if path.is_file() and path.suffix.lower() == ".stl":
             files.append({"path": str(path.relative_to(root)), "bytes": path.stat().st_size})
     return files
+
+
+def store_reference(job_id, stream):
+    """Decode a still image and store a bounded, metadata-free Flux input."""
+    from PIL import Image, ImageOps
+    from artifacts import JOB_ID_RE
+
+    if not JOB_ID_RE.fullmatch(job_id) or job_id in {".", ".."}:
+        raise ValueError("Invalid project")
+    try:
+        with Image.open(stream, formats=("JPEG", "PNG", "WEBP")) as source:
+            if source.width * source.height > 24_000_000:
+                raise ValueError("Choose an image up to 24 megapixels")
+            if getattr(source, "is_animated", False):
+                raise ValueError("Choose a still image")
+            source.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Choose a valid PNG, JPEG or WebP image") from exc
+
+    # Schnell resizes its input to a square. Pad portrait references to keep proportions.
+    side = max(image.size)
+    canvas = Image.new("RGB", (side, side), "white")
+    canvas.paste(image, ((side - image.width) // 2, (side - image.height) // 2), image)
+    root = project_root()
+    folder = root / "inputs" / "references" / job_id
+    if folder.resolve() != folder:
+        raise ValueError("Invalid reference folder")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / (uuid4().hex + ".png")
+    with target.open("xb") as output:
+        canvas.save(output, format="PNG")
+    return str(target.relative_to(root))
+
+
+def discard_reference(job_id, rel):
+    """Only remove generated copies belonging to this project."""
+    import re
+    if not re.fullmatch(r"inputs/references/" + re.escape(job_id) + r"/[a-f0-9]{32}\.png", rel):
+        return
+    target = project_root() / rel
+    if target.resolve() == target:
+        target.unlink(missing_ok=True)
 
 
 def safe_upload_name(name):

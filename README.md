@@ -84,6 +84,10 @@ make pod
 
 Select a project and open **Text-image-3D-PartCrafter → Describe your object → Image profile**. The project saves the selection for future drafts and revisions. Existing projects start on Auto.
 
+In **Describe**, click **Upload reference image** or drop one PNG, JPEG or WebP into the box (up to 12 MiB and 24 megapixels). Add a description of what to keep or change, then request a Flux draft. The studio keeps a local copy for this project, corrects orientation and pads it to a square to preserve proportions. **Replace image** and **Remove** update that copy without changing the original file.
+
+Submitting from **Describe** starts a fresh draft. In **Review images**, redrafts use the selected draft if you pick one, or the saved reference if you leave the selection empty. Choose a generated draft before moving to 3D.
+
 | Profile | Model | Draft size | Weight setup |
 |---|---|---|---|
 | Auto | Host default | Settings or host default | Existing host configuration |

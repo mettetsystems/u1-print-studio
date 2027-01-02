@@ -84,6 +84,7 @@ class JobState(TypedDict, total=False):
     error: str
     retries: int
     channel: str
+    describe: bool
     files: list
     missing: list
     transcript: list
@@ -292,14 +293,16 @@ def route_job(state: JobState) -> JobState:
         elif not selected and image_review_ready() and not wants_mechanical(state.get("prompt") or "", store, job_id):
             chosen = {"path": "text-image-3d", "reason": "Flux is ready for a collaborative draft before 3D."}
     review = load_state(job_id)
-    # Branch: pipeline channel with a draft or mesh waiting. Force text-image-3d
-    # even if an earlier branch fell back to CAD.
-    if channel == "pipeline" and review.get("review") in {"awaiting_approval", "awaiting_mesh"}:
-        chosen = {"path": "text-image-3d", "reason": "A Flux draft or reconstructed mesh is waiting for review."}
+    # A reference needs Flux. Do not silently route an image request to text-only CAD.
+    needs_flux = channel == "pipeline" and (
+        review.get("reference_image") or review.get("review") in {"awaiting_approval", "awaiting_mesh"}
+    )
+    if needs_flux:
+        chosen = {"path": "text-image-3d", "reason": "A project image or mesh is in use."}
     store.write(job_id, "path", "modeling_path", chosen["path"], exact=True)
     store.write(job_id, "decision", "graph_stage", "route", exact=True)
     # Stage branch: in-flight pipeline review always goes to the pipeline node.
-    if channel == "pipeline" and review.get("review") in {"awaiting_approval", "awaiting_mesh"}:
+    if needs_flux:
         stage = "text-image-3d"
     # Stage branch: CAD job missing dimensions, but a joint draft is in play.
     # Joint drafts start from best-effort sizes, so the dimension question is skipped.
@@ -477,6 +480,10 @@ async def run_pipeline_stage(state: JobState) -> JobState:
     store.write(job_id, "decision", "graph_stage", "text-image-3d", exact=True)
     try:
         review = load_state(job_id)
+        reference = review.get("reference_image", "")
+        if state.get("describe"):
+            # Returning to Describe starts a new brief, even with an old draft or mesh open.
+            review["review"] = "idle"
         packet = context_packet(job_id, query=prompt)
         lora_spec = {
             "image_profile": review.get("image_profile", "auto"),
@@ -604,8 +611,8 @@ async def run_pipeline_stage(state: JobState) -> JobState:
                 "job_id": job_id,
                 **lora_spec,
             }
-            if selected:
-                redraft["image"] = selected
+            if selected or reference:
+                redraft["image"] = selected or reference
                 redraft["strength"] = 0.4
             try:
                 from artifacts import save_state
@@ -628,10 +635,10 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             image_stage = (((report.get("report") or {}).get("stages") or {}).get("image") or {})
             image = image_stage.get("file")
             record_draft(job_id, key, image, brief, seed=report.get("seed", 43), images=image_stage.get("files") or [])
-            if selected:
+            if selected or reference:
                 reply = (
-                    "I revised the selected Flux image from your feedback and the draft artifacts.\n"
-                    f"Source: {selected}\n"
+                    "I used your feedback and source image to generate new drafts.\n"
+                    f"Source: {selected or reference}\n"
                     f"Brief: {brief}\n"
                     "Review the new images. Select one to keep working on it, send more feedback, or approve it to reconstruct the 3D mesh."
                 )
@@ -650,6 +657,9 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             }
         # Fall-through branch: first Flux draft from a new brief. No previous pipeline_id
         # review state matched the branches above.
+        if reference:
+            prompt += " Flux will receive the reference image. Preserve its subject and proportions unless requested otherwise."
+            lora_spec["image"] = reference
         brief = await asyncio.to_thread(draft_brief, prompt, packet=packet)
         record_brief(job_id, brief)
         started = await asyncio.to_thread(pipeline_request, "/jobs", {"prompt": prompt, "brief": brief, "stage": "draft", "job_id": job_id, **lora_spec})
@@ -670,7 +680,7 @@ async def run_pipeline_stage(state: JobState) -> JobState:
             "files": [image] if image else [],
             "error": "",
             "reply": (
-                "I made a first-guess Flux brief from the job artifacts and generated a draft image.\n"
+                f"I generated a Flux draft{' using your reference image' if reference else ''}.\n"
                 f"Brief: {brief}\n"
                 "Review the image with me. Send feedback to redraft, or approve it to reconstruct the 3D mesh."
             ),
@@ -807,7 +817,7 @@ def open_checkpointer():
     return saver
 
 
-async def run_job(messages, job_id=None, prompt=None, pipeline=None, channel=None):
+async def run_job(messages, job_id=None, prompt=None, pipeline=None, channel=None, describe=False):
     """Run one graph turn for a project and return the UI result dict.
 
     prompt defaults to the last user message. pipeline, if code-3d or
@@ -833,6 +843,7 @@ async def run_job(messages, job_id=None, prompt=None, pipeline=None, channel=Non
                 "messages": [{"role": "user", "content": prompt}],
                 "retries": 0,
                 "channel": channel or "cad",
+                "describe": describe,
             },
             config=config,
         )

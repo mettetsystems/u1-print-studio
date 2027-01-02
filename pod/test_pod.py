@@ -51,6 +51,88 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Tests(unittest.TestCase):
+    def test_describe_reference_upload(self):
+        from io import BytesIO
+        from PIL import Image
+        from starlette.testclient import TestClient
+        from memory import open_store
+        import app
+        import files
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, U1_ROOT=tmp,
+                U1_MEMORY_DB=tmp + "/memory.sqlite", U1_ARTIFACT_DIR=tmp + "/artifacts"):
+            client = TestClient(app.app)
+            job = open_store().create_job("owl")
+            other = open_store().create_job("cat")
+            url = f"/api/projects/{job}/reference"
+            buf = BytesIO()
+            Image.new("RGBA", (8, 16), "green").save(buf, format="PNG")
+            upload = {"file": ("../owl.png", buf.getvalue(), "image/png")}
+            self.assertEqual(client.post("/api/projects/unknown/reference", files=upload).status_code, 404)
+            response = client.post(url, files=upload)
+            self.assertEqual(response.status_code, 200, response.text)
+            path = response.json()["reference_image"]
+            self.assertTrue(path.startswith(f"inputs/references/{job}/"))
+            with Image.open(BytesIO(client.get("/download/" + path).content)) as preview:
+                self.assertEqual(preview.size, (16, 16))
+                self.assertEqual(preview.getpixel((0, 0)), (255, 255, 255))
+                self.assertEqual(preview.getpixel((8, 8)), (0, 128, 0))
+            self.assertEqual(client.post(f"/api/projects/{job}/draft", json={"image": path}).status_code, 422)
+            self.assertEqual(client.post(url, files={"file": ("fake.jpg", b"bad")}).status_code, 422)
+            with patch.object(files, "REFERENCE_LIMIT", 10):
+                self.assertEqual(client.post(url, files=upload).status_code, 413)
+            rows = {p["id"]: p for p in client.get("/api/projects").json()["projects"]}
+            self.assertEqual(rows[job]["reference_name"], "owl.png")
+            self.assertEqual(rows[job]["reference_image"], path)
+            self.assertFalse(rows[job]["draft_images"])
+            self.assertFalse(rows[other]["reference_image"])
+            new = client.post(url, files=upload).json()["reference_image"]
+            self.assertNotEqual(path, new)
+            self.assertFalse((Path(tmp) / path).exists())
+            self.assertEqual(client.delete(url).json()["reference_image"], "")
+            self.assertFalse((Path(tmp) / new).exists())
+
+    def test_describe_reference_drafting(self):
+        from starlette.testclient import TestClient
+        from memory import open_store
+        import app
+        import artifacts
+        import graph
+
+        reference = "inputs/references/owl.png"
+        draft = "outputs/generated.png"
+        report = {"state": "awaiting_approval", "report": {"stages": {"image": {"file": draft}}}}
+        with (tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, U1_ROOT=tmp,
+                U1_MEMORY_DB=tmp + "/memory.sqlite", U1_ARTIFACT_DIR=tmp + "/artifacts"),
+              patch.object(graph, "GRAPH_DB", Path(tmp) / "graph.sqlite"),
+              patch.object(graph, "image_review_ready", return_value=True),
+              patch("agent.draft_brief", return_value="Owl on a branch"),
+              patch.object(graph, "pipeline_request", return_value={"id": "flux"}) as pipeline,
+              patch.object(graph, "wait_for_pipeline", return_value=report),
+              patch.object(app, "pipeline_request") as simple,
+              patch.object(app, "wait_for_pipeline_job", return_value=report)):
+            client = TestClient(app.app)
+            job = open_store().create_job("owl")
+            artifacts.save_state(job, reference_image=reference)
+            turn = {"job_id": job, "prompt": "An owl on a branch", "channel": "pipeline"}
+            result = client.post("/api/chat", json={**turn, "describe": True}).json()
+            self.assertEqual(result.get("stage"), "await_review", result)
+            self.assertEqual(pipeline.call_args.args[1]["image"], reference)
+            self.assertEqual(artifacts.load_state(job)["draft_images"], [draft])
+            client.post("/api/chat", json={**turn, "image": draft})
+            self.assertEqual(pipeline.call_args.args[0], "/jobs/flux/redraft")
+            self.assertEqual(pipeline.call_args.args[1]["image"], draft)
+            url = f"/api/projects/{job}/simple-redraft"
+            self.assertEqual(client.post(url, json={"feedback": "bigger eyes"}).status_code, 200)
+            self.assertEqual(simple.call_args.args[1]["image"], reference)
+            artifacts.save_state(job, review="awaiting_mesh")
+            client.post("/api/chat", json={**turn, "describe": True})
+            self.assertEqual(pipeline.call_args.args[0], "/jobs")
+            self.assertEqual(pipeline.call_args.args[1]["image"], reference)
+            client.delete(f"/api/projects/{job}/reference")
+            client.post("/api/chat", json={**turn, "describe": True})
+            self.assertNotIn("image", pipeline.call_args.args[1])
+
     def test_project_image_profile(self):
         from starlette.testclient import TestClient
         import app

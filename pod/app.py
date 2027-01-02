@@ -349,6 +349,8 @@ def project_payload(job):
     item["draft_image"] = state.get("draft_image") or ""
     item["draft_images"] = state.get("draft_images") or ([state["draft_image"]] if state.get("draft_image") else [])
     item["draft_chosen"] = bool(state.get("draft_chosen"))
+    item["reference_image"] = state.get("reference_image", "")
+    item["reference_name"] = state.get("reference_name", "")
     item["lora"] = state.get("lora") or ""
     item["lora_scale"] = state.get("lora_scale") if state.get("lora_scale") is not None else 1.0
     item["lora_trigger"] = state.get("lora_trigger") or ""
@@ -415,6 +417,48 @@ async def projects_mesh_detail(request: Request):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 422)
     return JSONResponse(project_payload(store.get_job(job_id)))
+
+
+async def projects_reference(request: Request):
+    """Attach or remove the project's Describe image without selecting a draft."""
+    from starlette.datastructures import UploadFile
+    from artifacts import load_state, save_state
+    from files import REFERENCE_LIMIT, discard_reference, store_reference
+    from memory import open_store
+
+    job_id = request.path_params["id"]
+    if not open_store().get_job(job_id):
+        return JSONResponse({"error": "Unknown project"}, 404)
+    lock = turn_lock(job_id)
+    if lock.locked():
+        return JSONResponse({"error": TURN_BUSY}, 409)
+    async with lock:
+        old = load_state(job_id).get("reference_image", "")
+        path = name = ""
+        if request.method == "POST":
+            # Bound the multipart body before Starlette spools it to disk.
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal() or int(length) > REFERENCE_LIMIT + 65536:
+                return JSONResponse({"error": "Upload one image up to 12 MiB"}, 413)
+            async with request.form(max_files=1, max_fields=0) as form:
+                upload = form.get("file")
+                if not isinstance(upload, UploadFile) or not upload.filename:
+                    return JSONResponse({"error": "Choose a reference image"}, 422)
+                if upload.size > REFERENCE_LIMIT:
+                    return JSONResponse({"error": "Choose an image up to 12 MiB"}, 413)
+                name = Path(upload.filename.replace("\\", "/")).name[:160]
+                try:
+                    path = await asyncio.to_thread(store_reference, job_id, upload.file)
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, 422)
+        result = {"reference_image": path, "reference_name": name}
+        try:
+            save_state(job_id, **result)
+        except Exception:
+            discard_reference(job_id, path)
+            raise
+        discard_reference(job_id, old)
+        return JSONResponse(result)
 
 
 async def projects_image_profile(request: Request):
@@ -698,6 +742,7 @@ async def complete(request: Request):
                 prompt=payload.get("prompt"),
                 pipeline=pipeline,
                 channel=channel,
+                describe=channel == "pipeline" and payload.get("describe") is True,
             )
         except Exception as exc:
             append_conversation(job_id, "agent", str(exc)[:800], channel=channel)
@@ -785,8 +830,9 @@ async def projects_simple_redraft(request: Request):
             "count": state.get("draft_count") if state.get("draft_count") is not None else 3,
             "project_name": (open_store().get_job(job_id) or {}).get("title") or "",
         }
-        if selected:
-            redraft["image"] = selected
+        source = selected or state.get("reference_image")
+        if source:
+            redraft["image"] = source
             redraft["strength"] = 0.4
         try:
             from artifacts import save_state
@@ -804,7 +850,7 @@ async def projects_simple_redraft(request: Request):
             return JSONResponse({"error": str(exc)[:800]}, 503)
         reply = (
             "Simple redraft kept Flux loaded and applied the feedback"
-            + (" to the selected image." if selected else " from the current brief.")
+            + (" to the selected image." if selected else " to the reference image." if source else " from the current brief.")
             + " Review the new image, send another simple redraft, run a full Qwen redraft, or approve it to reconstruct the 3D mesh."
         )
         append_conversation(job_id, "agent", reply, channel="pipeline")
@@ -1429,6 +1475,7 @@ app = Starlette(routes=[Route('/plate/{action}', plate_request, methods=['POST']
     Route("/api/projects/{id}", projects_rename, methods=["POST"]),
     Route("/api/projects/{id}/pipeline", projects_pipeline, methods=["POST"]),
     Route("/api/projects/{id}/recon", projects_recon, methods=["POST"]),
+    Route("/api/projects/{id}/reference", projects_reference, methods=["POST", "DELETE"]),
     Route("/api/projects/{id}/image-profile", projects_image_profile, methods=["POST"]),
     Route("/api/projects/{id}/draft-count", projects_draft_count, methods=["POST"]),
     Route("/api/projects/{id}/mesh-detail", projects_mesh_detail, methods=["POST"]),
