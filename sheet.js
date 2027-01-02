@@ -12,7 +12,7 @@
 // tower square 70 mm. The planner never talks to the printer.
 // ---------------------------------------------------------------------------
 // sheet.test.js also round-trips plateSTL through readSTL and checks that
-// packed X extent equals the farthest part edge minus the 11 mm margin.
+// packed extents match the placed footprint bounds.
 // README documents the 248 mm usable square (270 - 2*11) as 84.4% of the
 // 270 mm bed. The planner uses axis-aligned rectangles, not true outlines.
 // ---------------------------------------------------------------------------
@@ -188,9 +188,10 @@ function packSheet(parts,gap=73,margin=11,tower=70){
       throw Error(p.name+' does not fit. Change the orientation or margin.')
   }
   // Maximal free rectangles. Pad the high edges once to maintain the requested gap.
-  function fill(order){
-    // Greedy placement: for each part try every free rect and 0/90 turn,
-    // pick the lowest score (tight leftover * 1000 + other leftover).
+  function fill(order,mode='capacity'){
+    const centerOut=mode==='center'
+    // Try every free rectangle and 0/90 turn. First establish capacity,
+    // then try the nearest legal position to the bed center on each plate.
     // Parts that do not fit stay for a later plate. Returned w/h exclude gap.
     // full is the usable square plus one gap on the high X and high Y
     // edges. That padding lets the last part sit on the far margin while
@@ -213,15 +214,19 @@ function packSheet(parts,gap=73,margin=11,tower=70){
         const w=part.size[turn]+gap,h=part.size[1-turn]+gap
         // 1e-7 mm slack absorbs floating-point noise on exact fits.
         if(w>box.w+1e-7||h>box.h+1e-7)continue
-        // Prefer the placement that leaves the smaller leftover side as
-        // tight as possible; the *1000 weight makes that the primary key.
-        const score=Math.min(box.w-w,box.h-h)*1000+Math.max(box.w-w,box.h-h)
-        if(!best||score<best.score)best={x:box.x,y:box.y,w,h,turn,score}
+        // Center the real footprint, excluding its high-edge spacing.
+        const targetX=135-part.size[turn]/2,targetY=135-part.size[1-turn]/2
+        const x=centerOut?Math.max(box.x,Math.min(targetX,box.x+box.w-w)):box.x
+        const y=centerOut?Math.max(box.y,Math.min(targetY,box.y+box.h-h)):box.y
+        let score=Math.min(box.w-w,box.h-h)*1000+Math.max(box.w-w,box.h-h)
+        if(centerOut)score=(x-targetX)**2+(y-targetY)**2
+        if(mode==='compact')score=(x+w-margin)**2+(y+h-margin)**2
+        if(!best||score<best.score)best={x,y,w,h,turn,score}
       }
       // Skip this part on the current plate; a later plate may still fit it.
       if(!best)continue
       const {x,y,w,h,turn}=best
-      // Store the true footprint (gap subtracted) at the free-rect origin.
+      // Store the true footprint (gap subtracted) at the chosen position.
       remaining-=facets(part)
       placed.push({...part,x,y,w:w-gap,h:h-gap,turn})
       const boxes=[]
@@ -244,7 +249,7 @@ function packSheet(parts,gap=73,margin=11,tower=70){
     return placed
   }
   const area=p=>p.size[0]*p.size[1]
-  // Three orderings: large area first, small area first, long side first.
+  // Five orderings: large area, small area, long side, facets and perimeter.
   // Each ordering fills plates until every part is placed. Plates inside a
   // layout are sorted so the first plate holds the most parts. The winning
   // layout has the fewest plates, then the most parts on plate 1.
@@ -265,9 +270,44 @@ function packSheet(parts,gap=73,margin=11,tower=70){
     }
     return plates.sort((a,b)=>b.length-a.length)
   })
-  // layouts[0] after this sort is the chosen packing. Equal plate counts
-  // break toward the layout whose first plate holds more parts.
-  return layouts.sort((a,b)=>a.length-b.length||b[0].length-a[0].length)[0]
+  function centerGroup(plate){
+    // Move a dense layout as one group. It starts at (margin,margin).
+    const dx=(270-margin-Math.max(...plate.map(p=>p.x+p.w)))/2
+    const dy=(270-margin-Math.max(...plate.map(p=>p.y+p.h)))/2
+    const corner=270-margin-clearance
+    let best={x:0,y:0,score:Infinity}
+    // Each right edge passing the tower buffer can reduce the legal Y shift.
+    // Test those boundaries as well as the ideal centered translation.
+    for(const x of [0,dx,...plate.map(p=>corner-(p.x+p.w))]){
+      if(x<0||x>dx)continue
+      let y=dy
+      for(const p of plate)if(x>corner-(p.x+p.w))y=Math.min(y,corner-(p.y+p.h))
+      const score=(dx-x)**2+(dy-y)**2
+      if(y>=0&&score<best.score)best={x,y,score}
+    }
+    return plate.map(p=>({...p,x:p.x+best.x,y:p.y+best.y}))
+  }
+  const distance=p=>(p.x+p.w/2-135)**2+(p.y+p.h/2-135)**2
+  const spread=plate=>plate.reduce((sum,p)=>sum+distance(p),0)
+  const span=plate=>Math.hypot(
+    Math.max(...plate.map(p=>p.x+p.w))-Math.min(...plate.map(p=>p.x)),
+    Math.max(...plate.map(p=>p.y+p.h))-Math.min(...plate.map(p=>p.y)))
+  if(!parts.length)return []
+  const packed=layouts.sort((a,b)=>a.length-b.length||b[0].length-a[0].length)[0]
+  return packed.map(plate=>{
+    // Keep plate membership fixed. A literal center anchor can fragment
+    // the usable space, or stretch four close neighbors into a wide T.
+    const centered=fill(plate,'center')
+    let best=centered.length===plate.length?centered:centerGroup(plate)
+    if(plate.length>=3){
+      const compact=fill(plate,'compact')
+      if(compact.length===plate.length&&span(compact)<span(best)-1e-7){
+        const group=centerGroup(compact)
+        if(spread(group)<spread(best))best=group
+      }
+    }
+    return best.sort((a,b)=>distance(a)-distance(b))
+  })
 }
 
 function plateSTL(plate){

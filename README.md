@@ -394,6 +394,8 @@ For a folder containing only individual part STLs, run `make plates PARTS=path/t
 
 ### Print validation and export
 
+**Arrange plates** and `make plates` start near the U1 bed center (135, 135 mm) and work outward. If anchoring a part at the center would require another plate or spread the group out, the planner can center a compact group instead. It preserves the selected gap, edge margin and prime tower reservation. Shorter moves between parts can save time. Centering alone changes little for a group with the same spacing. Check the sliced time and travel preview in Orca, which determines the actual print order.
+
 In either planner, assign a filament slot per input part. **Print optimized** compares six axes, prefers stable bases, avoids tension across layers along the supplied model axis, then minimizes projected support volume. This assumes consistent face normals. The host pipeline also saves six support projections per part in `pipeline.json`. Batches of at least 50,000 triangles can use the secondary reconstruction card when CUDA is unrestricted and the GPU environment is present. Smaller jobs and fallback analysis use CPU.
 
 After arranging, select each plate and choose **Validate plate**. Review open solids, disconnected or floating shells, sampled wall thickness, overhangs, near-horizontal bridge candidates, bed and tower limits, and the 73 mm toolhead spacing screen. The 45° projection extends unsupported areas to the bed using 15% fill and 1.24 g/cm³. It can double-count supports and cannot distinguish all printable bridges. Verify actual nozzle clearances, brims, tool changes and layer paths in Orca.

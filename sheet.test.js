@@ -10,6 +10,24 @@ const assert=require('node:assert/strict')
 const parts=Array.from({length:26},(_,id)=>({id,size:[45,45,20]}))
 const plates=packSheet(parts,5,8)
 assert.deepEqual(plates.map(p=>p.length),[21,5])
+const center=p=>[p.x+p.w/2,p.y+p.h/2]
+for(const plate of plates)assert.deepEqual(center(plate[0]),[135,135])
+// Gap padding belongs between footprints. It must not shift a single part.
+assert.deepEqual(center(packSheet([{id:1,size:[70,25,5]}])[0][0]),[135,135])
+assert.deepEqual(packSheet([]),[])
+// The default tower forces an oversize square off center along one axis.
+const large=packSheet([{id:1,size:[150,150,5]}])[0][0]
+assert.deepEqual(center(large).sort((a,b)=>a-b),[106,135])
+// Two halves cannot share the plate if one is anchored to its exact center.
+const halves=packSheet([0,1].map(id=>({id,size:[100,100,10]})),15,11,0)
+assert.equal(halves.length,1)
+assert.deepEqual(halves[0].map(center),[[77.5,135],[192.5,135]])
+const blocks=Array.from({length:5},(_,id)=>({id,size:[18,18,10]}))
+// A centered square keeps four parts closer together than a T.
+const square=packSheet(blocks.slice(0,4),73,11,0)[0]
+assert.deepEqual(square.map(center).sort(),[[89.5,89.5],[89.5,180.5],[180.5,89.5],[180.5,180.5]].sort())
+const cross=packSheet(blocks,73,11,0)[0]
+assert.deepEqual(cross.map(p=>Math.hypot(...center(p).map(v=>v-135))),[0,91,91,91,91])
 assert.throws(()=>packSheet([{size:[260,40,10]}],5,8))
 const mixed=packSheet(parts.map(({id})=>({id,size:[35+id*3,18+id,20]})),6,10)
 assert.equal(new Set(mixed.flat().map(p=>p.id)).size,26)
@@ -19,7 +37,7 @@ for(const plate of mixed)for(const a of plate){
 }
 const mesh=readSTL(new TextEncoder().encode('solid test\nvertex 0 0 0\nvertex 20 10 0\nvertex 0 0 5\nendsolid test').buffer)
 // Each of the six bases: two copies pack, plate STL keeps Z size, sits
-// with centre Z at half height, and X extent matches packed max minus 11.
+// with centre Z at half height, and preserves the arranged XY positions.
 for(let i=0;i<6;i++){
   const p=pose(mesh,i)
   const [plate]=packSheet([{...p,mesh,id:0},{...p,mesh,id:1}],5,8)
@@ -27,7 +45,11 @@ for(let i=0;i<6;i++){
   assert.equal(out.xyz.length,18)
   assert.ok(Math.abs(out.size[2]-p.size[2])<.001)
   assert.ok(Math.abs(out.center[2]-out.size[2]/2)<.001)
-  assert.equal(out.size[0],Math.max(...plate.map(q=>q.x+q.w))-11)
+  for(const [i,axis,width] of [[0,'x','w'],[1,'y','h']]){
+    const lo=Math.min(...plate.map(q=>q[axis])),hi=Math.max(...plate.map(q=>q[axis]+q[width]))
+    assert.ok(Math.abs(out.size[i]-(hi-lo))<.001)
+    assert.ok(Math.abs(out.center[i]-(lo+hi)/2)<.001)
+  }
 }
 
 // Default 73 mm gap and 70 mm tower: every part stays inside 11..259 and
